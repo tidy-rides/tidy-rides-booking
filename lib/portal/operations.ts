@@ -63,7 +63,7 @@ export class PortalError extends Error {
 type User = typeof users.$inferSelect;
 const adminActions = new Set(["catalog", "item-extras", "area", "window", "window-settings", "employee", "employee-password", "employee-state", "employee-settings", "shift", "remove-shift", "assign", "cash-received", "cancel", "refund", "decision"]);
 
-const employeeActions = new Set(["update-shift", "add-availability", "withdraw-shift"]);
+const employeeActions = new Set(["update-shift", "add-availability", "withdraw-shift", "progress"]);
 
 function ownedBy(user: User) {
   return or(eq(bookings.customerId, user.id), user.emailVerifiedAt
@@ -84,7 +84,6 @@ export async function applyOperation(user: User, raw: unknown) {
   const input = parsed.data;
   if (adminActions.has(input.action) && user.role !== "admin" ||
       employeeActions.has(input.action) && user.role !== "employee" ||
-      input.action === "progress" && user.role === "customer" ||
       input.action === "change" && user.role !== "customer") throw new PortalError("Access denied.", 403);
   if ("startsAt" in input && (input.startsAt >= input.endsAt || input.startsAt <= new Date())) {
     throw new PortalError("Choose a future start time and a later end time.", 400);
@@ -275,7 +274,7 @@ export async function applyOperation(user: User, raw: unknown) {
           jobStep: input.step, status: completed ? "completed" : "in_progress", ...completion,
         }).where(and(eq(bookings.id, input.bookingId), eq(bookings.jobStep, input.step - 1),
           input.step === 1 ? inArray(bookings.status, ["confirmed", "in_progress"]) : eq(bookings.status, "in_progress"),
-          user.role === "employee" ? eq(bookings.employeeId, user.id) : undefined,
+          eq(bookings.employeeId, user.id),
         )).returning();
         if (!updated) throw new PortalError("This job is unavailable or has already changed.");
         if (photo) await db.insert(pickupPhotos).values({ bookingId: updated.id, jpeg: photo });

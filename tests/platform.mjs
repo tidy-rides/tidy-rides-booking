@@ -307,6 +307,8 @@ try {
   assert.ok(pickup.image.startsWith("/9j/"));
   await operator.page.goto(base + "/admin?module=jobs");
   await operator.page.getByText("Picked Up from Customer Location", { exact: true }).waitFor();
+  assert.equal(await operator.page.getByRole("button", { name: "Arrived at Service Center", exact: true }).count(), 0);
+  await operate(operator.context, { action: "progress", bookingId: cash.id, step: 4 }, 403);
   for (const step of [4, 5, 6, 7]) await advance(step);
   const { rows: queuedSteps } = await database.query(
     "select event, channel from notifications where booking_id=$1 and event like 'job-step/%' order by event", [cash.id]);

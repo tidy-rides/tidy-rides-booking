@@ -9,7 +9,7 @@ import { getDb } from "@/lib/db";
 import { changes } from "@/lib/db/operations";
 import { appointmentWindows, bookings, catalog, catalogItemExtras, serviceAreas, users } from "@/lib/db/schema";
 import { portalBookings } from "@/lib/portal/operations";
-import { BookingCard, ProgressForm } from "@/components/portal/booking";
+import { BookingCard } from "@/components/portal/booking";
 import { OperationForm } from "@/components/portal/form";
 import { DateFields, Input, Panel, Pagination, Select, Toggle, pageNumber, rangeLabel } from "@/components/portal/shared";
 
@@ -84,7 +84,6 @@ async function Jobs({ user, page }: { user: NonNullable<Awaited<ReturnType<typeo
           </OperationForm>
         </details>}
         <div className="flex flex-wrap gap-3">
-          <ProgressForm id={booking.id} status={booking.status} jobStep={booking.jobStep} />
           {booking.paymentMethod === "cash" && booking.paymentStatus === "due" && booking.status !== "cancelled" &&
             <OperationForm operation="cash-received" label="Record cash received">
               <input type="hidden" name="bookingId" value={booking.id} />
