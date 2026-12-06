@@ -36,7 +36,6 @@ const schemas = z.discriminatedUnion("action", [
     kind: z.enum(["service", "frequency", "item", "extra"]), name: z.string().trim().min(1).max(120),
     price: z.coerce.number().int().min(0).max(2147483647), maxQuantity: quantity, repeatMonths: z.coerce.number().int().min(0).max(120).default(0), sortOrder: z.coerce.number().int().min(0).max(2147483647), active: z.boolean() }),
   z.object({ action: z.literal("item-extras"), itemId: uuid, extraIds: z.array(uuid).max(250) }),
-  z.object({ action: z.literal("area"), zip, active: z.boolean() }),
   z.object({ action: z.literal("window"), zip: zip.or(z.literal(nationwideWindowZip)), serviceId: uuid, capacity: quantity, ...range }),
   z.object({ action: z.literal("window-settings"), id: uuid, capacity: quantity, active: z.boolean() }),
   z.object({ action: z.literal("employee"), email: z.string().trim().toLowerCase().pipe(z.email().max(254)) }),
@@ -64,7 +63,7 @@ export class PortalError extends Error {
 }
 
 type User = typeof users.$inferSelect;
-const adminActions = new Set(["catalog", "item-extras", "area", "window", "window-settings", "employee", "employee-password", "employee-state", "employee-settings", "shift", "remove-shift", "assign", "cash-received", "cancel", "refund", "decision"]);
+const adminActions = new Set(["catalog", "item-extras", "window", "window-settings", "employee", "employee-password", "employee-state", "employee-settings", "shift", "remove-shift", "assign", "cash-received", "cancel", "refund", "decision"]);
 
 const employeeActions = new Set(["update-shift", "add-availability", "withdraw-shift", "progress", "add-contractor-zips", "remove-contractor-zip"]);
 
@@ -124,10 +123,6 @@ export async function applyOperation(user: User, raw: unknown) {
         if (extraIds.length) await db.insert(catalogItemExtras).values(extraIds.map((extraId) => ({ itemId: item.id, extraId })));
         break;
       }
-      case "area":
-        await db.insert(serviceAreas).values({ zip: input.zip, active: input.active })
-          .onConflictDoUpdate({ target: serviceAreas.zip, set: { active: input.active } });
-        break;
       case "window": {
         if (input.zip === nationwideWindowZip) {
           if (!allUsZipsEnabled()) throw new PortalError("Nationwide ZIP coverage is disabled.");

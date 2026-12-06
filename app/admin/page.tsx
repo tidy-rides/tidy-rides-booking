@@ -2,12 +2,11 @@ import { staffCapacityEnabled } from "@/lib/booking/staffing";
 import { and, asc, eq, inArray, or } from "drizzle-orm";
 import { redirect } from "next/navigation";
 import { adminPasswordEnabled } from "@/lib/auth/admin-password";
-import { allUsZipsEnabled, nationwideWindowZip } from "@/lib/booking/coverage";
 import { pickupAndDeliveryService } from "@/lib/booking/fulfillment";
 import { currentUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db";
 import { changes, contractorZips } from "@/lib/db/operations";
-import { appointmentWindows, bookings, catalog, catalogItemExtras, serviceAreas, users } from "@/lib/db/schema";
+import { appointmentWindows, bookings, catalog, catalogItemExtras, users } from "@/lib/db/schema";
 import { portalBookings } from "@/lib/portal/operations";
 import { BookingCard } from "@/components/portal/booking";
 import { OperationForm } from "@/components/portal/form";
@@ -176,8 +175,7 @@ async function Contractors() {
 
 async function Coverage() {
   const db = getDb();
-  const [areas, staff, assignments] = await Promise.all([
-    db.select().from(serviceAreas).orderBy(asc(serviceAreas.zip)),
+  const [staff, assignments] = await Promise.all([
     getStaff(),
     db.select().from(contractorZips).orderBy(asc(contractorZips.zip)),
   ]);
@@ -187,7 +185,6 @@ async function Coverage() {
     zips.push(zip);
     zipsByContractor.set(employeeId, zips);
   }
-  const listedAreas = areas.filter((area) => area.zip !== nationwideWindowZip);
   return <div className="grid gap-5">
     <ZipCoverageLookup />
     <Panel id="contractor-zip-directory" title="Contractor ZIP codes">
@@ -205,16 +202,6 @@ async function Coverage() {
           </li>;
         })}
       </ul> : <p className="text-sm text-muted">No contractors have been added.</p>}
-    </Panel>
-    <Panel id="coverage" title="Service area settings">
-      {allUsZipsEnabled() && <p className="mb-3 text-sm text-muted">All US ZIP codes are enabled for nationwide windows.</p>}
-      <OperationForm operation="area" label="Save ZIP">
-        <Input name="zip" label="ZIP code" inputMode="numeric" pattern="[0-9]{5}" required />
-        <Toggle label="Accept bookings" checked />
-      </OperationForm>
-      <ul className="mt-4 flex flex-wrap gap-2">{listedAreas.map((area) => <li key={area.zip} className="rounded-lg bg-cream px-3 py-1 text-sm">
-        {area.zip} · {area.active ? "Active" : "Inactive"}
-      </li>)}</ul>
     </Panel>
   </div>;
 }

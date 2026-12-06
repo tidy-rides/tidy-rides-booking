@@ -250,6 +250,8 @@ try {
   await staff.page.getByRole("button", { name: "Remove 00501" }).click();
   await staff.page.getByRole("button", { name: "Remove 00501" }).waitFor({ state: "hidden" });
   await operator.page.goto(base + "/admin?module=coverage");
+  assert.equal(await operator.page.getByRole("heading", { name: "Service area settings" }).count(), 0);
+  await operate(operator.context, { action: "area", zip: "46201", active: true }, 400);
   const contractorZips = operator.page.getByRole("list", { name: "ZIP codes for " + employeeEmail });
   await contractorZips.getByText("92626", { exact: true }).waitFor();
   const zipSearch = operator.page.getByLabel("Search ZIP code");
