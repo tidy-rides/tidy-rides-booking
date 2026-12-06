@@ -1,9 +1,8 @@
 
-import type { ReactNode } from "react";
-import { Temporal } from "@js-temporal/polyfill";
+import type { Temporal } from "@js-temporal/polyfill";
 import { and, asc, eq, gt, inArray, lt } from "drizzle-orm";
 import Link from "next/link";
-import { bookingConfig } from "@/lib/booking/config";
+import { calendarMonth, MonthCalendar, type CalendarEvent } from "./month-calendar";
 import { allUsZipsEnabled, nationwideWindowZip } from "@/lib/booking/coverage";
 import { pickupAndDeliveryService } from "@/lib/booking/fulfillment";
 import { staffCapacityEnabled } from "@/lib/booking/staffing";
@@ -11,26 +10,16 @@ import { getDb } from "@/lib/db";
 import { shifts } from "@/lib/db/operations";
 import { appointmentWindows, catalog, serviceAreas, users } from "@/lib/db/schema";
 import { OperationForm } from "./form";
-import { DateFields, Input, Select, Toggle, rangeLabel } from "./shared";
+import { DateFields, Input, Select, Toggle } from "./shared";
 
 type ScheduleModule = "schedule" | "windows";
 type Query = { month?: string; contractor?: string };
-type CalendarEvent = { id: string; startsAt: Date; endsAt: Date; title: string; detail: ReactNode };
 const control = "rounded-lg border border-edge bg-white px-3 py-2 text-sm font-medium hover:bg-cream";
 
 export async function AdminSchedule({ module, query }: { module: ScheduleModule; query: Query }) {
   const isShifts = module === "schedule";
-  const zone = bookingConfig()?.timeZone ?? "UTC";
-  const today = Temporal.Now.plainDateISO(zone);
-  const month = query.month && /^20\d{2}-(0[1-9]|1[0-2])$/.test(query.month)
-    ? Temporal.PlainDate.from(query.month + "-01") : today.with({ day: 1 });
-  const first = month.subtract({ days: month.dayOfWeek % 7 });
-  const nextMonth = month.add({ months: 1 });
-  const last = nextMonth.add({ days: (7 - nextMonth.dayOfWeek % 7) % 7 });
-  const instant = (day: Temporal.PlainDate) => new Date(day.toZonedDateTime(zone).epochMilliseconds);
-  const from = instant(first);
-  const to = instant(last);
-  const monthValue = (day: Temporal.PlainDate) => day.toString().slice(0, 7);
+  const calendar = calendarMonth(query.month);
+  const { zone, today, month, nextMonth, from, to, monthValue } = calendar;
   const db = getDb();
   const staff = await db.select({ id: users.id, email: users.email, active: users.active })
     .from(users).where(eq(users.role, "employee")).orderBy(asc(users.email));
@@ -73,8 +62,6 @@ export async function AdminSchedule({ module, query }: { module: ScheduleModule;
   const href = (day: Temporal.PlainDate) => "/admin?" + new URLSearchParams({
     module, month: monthValue(day), ...(contractor ? { contractor: contractor.id } : {}),
   }).toString();
-  const shortTime = new Intl.DateTimeFormat("en-US", { timeZone: zone, hour: "numeric", minute: "2-digit" });
-  const shownDays = Array.from({ length: first.until(last).days }, (_, index) => first.add({ days: index }));
   return <div className="grid gap-4">
     <details className="rounded-xl border border-edge bg-white p-4">
       <summary className="cursor-pointer font-medium">{isShifts ? "Schedule a shift" : "Publish a Pickup & Delivery window"}</summary>
@@ -119,34 +106,7 @@ export async function AdminSchedule({ module, query }: { module: ScheduleModule;
       </form>
       {contractor && !isShifts && <p className="mb-3 text-sm text-muted">Showing windows fully covered by {contractor.email}’s shifts. Existing assignments may affect availability.</p>}
       {!events.length && <p className="mb-3 text-sm text-muted">{isShifts ? "No shifts in this calendar view." : "No Pickup & Delivery windows in this calendar view."}</p>}
-      <div className="overflow-x-auto rounded-lg border border-edge">
-        <table className="w-full min-w-[45rem] table-fixed border-collapse text-left">
-          <thead className="bg-cream"><tr>{["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((day) =>
-            <th key={day} scope="col" className="px-2 py-2 text-xs font-semibold text-muted">{day}</th>)}</tr></thead>
-          <tbody>{Array.from({ length: shownDays.length / 7 }, (_, week) => <tr key={week}>
-            {shownDays.slice(week * 7, week * 7 + 7).map((day) => {
-              const dayStart = instant(day);
-              const dayEnd = instant(day.add({ days: 1 }));
-              const scheduled = events.filter((event) => event.startsAt < dayEnd && event.endsAt > dayStart);
-              return <td key={day.toString()} className={"h-24 border border-edge p-1.5 align-top " + (day.month === month.month ? "" : "bg-cream/60")}>
-                <time dateTime={day.toString()} aria-current={day.equals(today) ? "date" : undefined}
-                  className={"inline-flex size-7 items-center justify-center rounded-full text-xs font-semibold " +
-                    (day.equals(today) ? "bg-ink text-white" : "text-muted")}>{day.day}</time>
-                <div className="mt-1 grid gap-1">{scheduled.map((event) => <details key={event.id} className="rounded-md border border-edge bg-cream text-xs">
-                  <summary className="cursor-pointer px-1.5 py-1.5">
-                    <span className="font-semibold">{event.startsAt < dayStart ? "Continues" : shortTime.format(event.startsAt)}</span>
-                    <span className="block break-all">{event.title}</span>
-                  </summary>
-                  <div className="border-t border-edge bg-white p-1.5">
-                    <p className="mb-1">{rangeLabel(event.startsAt, event.endsAt)}</p>
-                    {event.detail}
-                  </div>
-                </details>)}</div>
-              </td>;
-            })}
-          </tr>)}</tbody>
-        </table>
-      </div>
+      <MonthCalendar calendar={calendar} events={events} />
     </section>
   </div>;
 }

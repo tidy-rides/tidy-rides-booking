@@ -57,6 +57,13 @@
       "when": 1796266599697,
       "tag": "0007_volatile_sugar_man",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1796553397839,
+      "tag": "0008_dapper_scarecrow",
+      "breakpoints": true
     }
   ]
 }

@@ -18,7 +18,7 @@ export function availableStaff(start: SQLWrapper, end: SQLWrapper, excludedBooki
         where assigned.employee_id = employee.id and assigned.status <> 'cancelled'
           ${excludedBooking ? sql`and assigned.id <> ${excludedBooking}` : sql.empty()}
           and occupied.starts_at < ${end} and occupied.ends_at > ${start})
-    order by employee.id
+    order by employee.dispatch_priority asc nulls last, employee.id
   `;
 }
 

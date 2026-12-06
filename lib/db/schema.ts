@@ -12,10 +12,15 @@ export const users = pgTable("users", {
   id: uuid().defaultRandom().primaryKey(),
   email: text().notNull().unique(),
   role: role().notNull().default("customer"),
+  dispatchPriority: integer("dispatch_priority"),
+  payoutBasisPoints: integer("payout_basis_points"),
   passwordHash: text("password_hash"),
   active: boolean().notNull().default(true),
   emailVerifiedAt: timestamp("email_verified_at", { withTimezone: true }),
-});
+}, (t) => [
+  check("employee_dispatch_priority_positive", sql`${t.dispatchPriority} > 0`),
+  check("employee_payout_rate_valid", sql`${t.payoutBasisPoints} between 0 and 10000`),
+]);
 
 export const catalog = pgTable("catalog", {
   id: uuid().defaultRandom().primaryKey(),
@@ -89,6 +94,8 @@ export const bookings = pgTable("bookings", {
   nextCleaningAt: timestamp("next_cleaning_at", { withTimezone: true }),
   paymentMethod: paymentMethod("payment_method").notNull().default("cash"),
   paymentStatus: paymentStatus("payment_status").notNull().default("due"),
+  completedAt: timestamp("completed_at", { withTimezone: true }),
+  completedPayoutBasisPoints: integer("completed_payout_basis_points"),
   paidAt: timestamp("paid_at", { withTimezone: true }),
   refundedAmount: integer("refunded_amount").notNull().default(0),
   checkoutExpiresAt: timestamp("checkout_expires_at", { withTimezone: true }),

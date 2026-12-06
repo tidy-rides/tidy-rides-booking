@@ -1,3 +1,4 @@
+import { Temporal } from "@js-temporal/polyfill";
 import type { ComponentProps, ReactNode } from "react";
 import { logout } from "@/app/sign-in/actions";
 import { bookingConfig } from "@/lib/booking/config";
@@ -17,11 +18,13 @@ export function Toggle({ label, checked = false }: { label: string; checked?: bo
   return <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="active" defaultChecked={checked} /> {label}</label>;
 }
 
-export function DateFields() {
+export function DateFields({ shift }: { shift?: { startsAt: Date; endsAt: Date } } = {}) {
   const zone = process.env.BOOKING_TIME_ZONE || "UTC";
+  const local = (value?: Date) => value && Temporal.Instant.fromEpochMilliseconds(value.getTime())
+    .toZonedDateTimeISO(zone).toPlainDateTime().toString({ smallestUnit: "second" });
   return <div className="grid gap-3 sm:grid-cols-2">
-    <Input label={"Starts at (" + zone + ")"} name="startsAt" type="datetime-local" required />
-    <Input label={"Ends at (" + zone + ")"} name="endsAt" type="datetime-local" required />
+    <Input label={"Starts at (" + zone + ")"} name="startsAt" type="datetime-local" defaultValue={local(shift?.startsAt)} step={1} required />
+    <Input label={"Ends at (" + zone + ")"} name="endsAt" type="datetime-local" defaultValue={local(shift?.endsAt)} step={1} required />
   </div>;
 }
 

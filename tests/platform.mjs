@@ -141,7 +141,7 @@ try {
     ...process.env, NEXT_TELEMETRY_DISABLED: "1", APP_ORIGIN: base, DATABASE_URL: connectionString,
     ADMIN_PASSWORD_EMAIL: "", ADMIN_PASSWORD_HASH: "",
     BOOKING_CURRENCY: "USD", BOOKING_TIME_ZONE: "America/Los_Angeles", BOOKING_TERMS_URL: "", BOOKING_TAX_BASIS_POINTS: "100",
-    BOOKING_ALLOW_ALL_US_ZIPS: "true", BOOKING_ALLOW_CASH: "true", BOOKING_ALLOW_CARD: "true", STRIPE_SECRET_KEY: "sk_test_fixture",
+    BOOKING_STAFF_CAPACITY: "false", BOOKING_ALLOW_ALL_US_ZIPS: "true", BOOKING_ALLOW_CASH: "true", BOOKING_ALLOW_CARD: "true", STRIPE_SECRET_KEY: "sk_test_fixture",
     STRIPE_WEBHOOK_SECRET: secret, RESEND_API_KEY: "local_resend_key", EMAIL_FROM: "Tidy Rides <sender@example.test>",
     TWILIO_ACCOUNT_SID: "ACfixture", TWILIO_API_KEY: "SKfixture", TWILIO_API_SECRET: "fixture",
     TWILIO_MESSAGING_SERVICE_SID: "MGfixture", NOTIFICATION_WORKER_SECRET: workerSecret,
@@ -248,8 +248,32 @@ try {
   await operate(operator.context, { action: "decision", id: change.id, decision: "approved" });
   assert.equal((await list(staff.context)).length, 0);
   await operate(operator.context, { action: "assign", bookingId: cash.id, employeeId: employee });
+  const settings = { action: "employee-settings", employeeId: employee, priority: 2, share: "50" };
+  await operate(staff.context, settings, 403);
+  await operate(operator.context, { ...settings, share: "100.01" }, 400);
+  await operate(operator.context, settings);
+  const { rows: [ownedShift] } = await database.query("select id from shifts where employee_id=$1", [employee]);
+  await operate(customer.context, { action: "withdraw-shift", id: ownedShift.id }, 403);
+  await operate(staff.context, { action: "update-shift", id: ownedShift.id, startsAt: day(4), endsAt: day(7) }, 409);
+  await operate(staff.context, { action: "withdraw-shift", id: ownedShift.id }, 409);
+  await operate(staff.context, { action: "update-shift", id: ownedShift.id, startsAt: day(2), endsAt: day(7) });
+  const employeeMonth = new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit",
+  }).format(new Date(day(2)));
+  await staff.page.goto(base + "/employee?month=" + employeeMonth);
+  await staff.page.getByRole("heading", { name: "Upcoming shifts" }).waitFor();
+  await staff.page.getByText("Available", { exact: true }).first().click();
+  await staff.page.getByRole("link", { name: "Edit availability" }).first().click();
+  await staff.page.getByRole("heading", { name: "Edit availability" }).waitFor();
   await operate(staff.context, { action: "progress", bookingId: cash.id, status: "in_progress" });
   await operate(staff.context, { action: "progress", bookingId: cash.id, status: "completed" });
+  await operate(operator.context, { ...settings, share: "25" });
+  await operator.page.goto(base + "/admin?module=reports");
+  await operator.page.getByRole("cell", { name: "$90.90", exact: true }).waitFor();
+  await operator.page.getByLabel("Contractor").selectOption(employee);
+  await operator.page.getByRole("button", { name: "Generate report" }).click();
+  await operator.page.waitForURL(/employee=/);
+  await operator.page.getByRole("cell", { name: "$90.90", exact: true }).waitFor();
   await operate(operator.context, { action: "cash-received", bookingId: cash.id });
   assert.equal((await list(customer.context))[0].paymentStatus, "paid");
   const { rows: [reminder] } = await database.query("select available_at from notifications where booking_id = $1 and event = 'repeat_reminder' limit 1", [cash.id]);
@@ -410,6 +434,38 @@ try {
   await tryPassword();
   await employeeLogin.getByRole("heading", { name: "Employee portal" }).waitFor();
   console.log("Passed contractor password setup, session revocation, deactivation, and reactivation.");
+
+  const priorityStart = day(11);
+  const priorityEnd = new Date(Date.parse(priorityStart) + 3600000).toISOString();
+  await operate(operator.context, { action: "window", zip: "92626", serviceId: service, capacity: 1,
+    startsAt: priorityStart, endsAt: priorityEnd });
+  await operate(contractor, { action: "add-availability", startsAt: priorityStart, endsAt: priorityEnd });
+  await operate(operator.context, { action: "shift", employeeId: calendarContractor, startsAt: priorityStart, endsAt: priorityEnd });
+  const { rows: [foreignShift] } = await database.query("select id from shifts where employee_id=$1 and starts_at=$2",
+    [calendarContractor, priorityStart]);
+  await operate(contractor, { action: "withdraw-shift", id: foreignShift.id }, 404);
+  await operate(operator.context, { action: "employee-settings", employeeId: calendarContractor, priority: 1, share: "50" });
+  const { rows: [priorityWindow] } = await database.query("select id from appointment_windows where zip='92626' and starts_at=$1",
+    [priorityStart]);
+  const stopped = new Promise((resolve) => app.once("exit", resolve));
+  app.kill();
+  await stopped;
+  app = spawn(process.execPath, ["--import", new URL("./fixtures/providers.mjs", import.meta.url).href,
+    "node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", String(appPort)], {
+    env: { ...env, BOOKING_STAFF_CAPACITY: "true" }, stdio: "inherit",
+  });
+  ready = false;
+  for (let attempt = 0; attempt < 60 && !ready; attempt++) {
+    try { ready = (await fetch(base + "/book")).ok; } catch { await wait(200); }
+  }
+  assert.ok(ready, "Staffed Next.js did not start");
+  for (const expectedEmployee of [calendarContractor, employee]) {
+    const result = await details(await book({ ...card, requestId: randomUUID(), paymentMethod: "cash", windowId: priorityWindow.id }), 201);
+    const { rows: [assigned] } = await database.query("select employee_id from bookings where id=$1", [result.id]);
+    assert.equal(assigned.employee_id, expectedEmployee);
+  }
+  await details(await book({ ...card, requestId: randomUUID(), paymentMethod: "cash", windowId: priorityWindow.id }), 409);
+  console.log("Passed employee calendar, availability ownership and job protection, priority assignment and payout reports.");
 } finally {
   await browser?.close();
   if (app) {

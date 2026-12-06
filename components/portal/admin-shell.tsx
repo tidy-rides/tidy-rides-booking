@@ -11,6 +11,7 @@ const modules = [
   ["contractors", "Contractors"],
   ["schedule", "Shift calendar"],
   ["windows", "Appointment windows"],
+  ["reports", "Reports"],
   ["coverage", "ZIP coverage"],
   ["catalog", "Catalog and pricing"],
 ] as const;

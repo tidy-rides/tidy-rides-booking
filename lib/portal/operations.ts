@@ -23,6 +23,12 @@ const date = z.string().max(40).transform((value, ctx) => {
     return z.NEVER;
   }
 });
+const optionalPriority = z.union([z.literal("").transform(() => null), quantity]);
+const optionalShare = z.union([
+  z.literal("").transform(() => null),
+  z.union([z.string(), z.number()]).transform(String).pipe(z.string().regex(/^\d{1,3}(\.\d{1,2})?$/))
+    .transform((value) => Math.round(Number(value) * 100)).pipe(z.number().max(10000)),
+]);
 const range = { startsAt: date, endsAt: date };
 const schemas = z.discriminatedUnion("action", [
   z.object({ action: z.literal("catalog"), id: uuid.or(z.literal("")).optional(),
@@ -35,6 +41,10 @@ const schemas = z.discriminatedUnion("action", [
   z.object({ action: z.literal("employee"), email: z.string().trim().toLowerCase().pipe(z.email().max(254)) }),
   z.object({ action: z.literal("employee-password"), employeeId: uuid, password: z.string().min(14).max(256) }),
   z.object({ action: z.literal("employee-state"), employeeId: uuid, active: z.boolean() }),
+  z.object({ action: z.literal("employee-settings"), employeeId: uuid, priority: optionalPriority, share: optionalShare }),
+  z.object({ action: z.literal("update-shift"), id: uuid, ...range }),
+  z.object({ action: z.literal("add-availability"), ...range }),
+  z.object({ action: z.literal("withdraw-shift"), id: uuid }),
   z.object({ action: z.literal("shift"), employeeId: uuid, ...range }),
   z.object({ action: z.literal("remove-shift"), id: uuid }),
   z.object({ action: z.literal("assign"), bookingId: uuid, employeeId: uuid.or(z.literal("")) }),
@@ -50,7 +60,9 @@ export class PortalError extends Error {
 }
 
 type User = typeof users.$inferSelect;
-const adminActions = new Set(["catalog", "item-extras", "area", "window", "window-settings", "employee", "employee-password", "employee-state", "shift", "remove-shift", "assign", "cash-received", "cancel", "refund", "decision"]);
+const adminActions = new Set(["catalog", "item-extras", "area", "window", "window-settings", "employee", "employee-password", "employee-state", "employee-settings", "shift", "remove-shift", "assign", "cash-received", "cancel", "refund", "decision"]);
+
+const employeeActions = new Set(["update-shift", "add-availability", "withdraw-shift"]);
 
 function ownedBy(user: User) {
   return or(eq(bookings.customerId, user.id), user.emailVerifiedAt
@@ -70,6 +82,7 @@ export async function applyOperation(user: User, raw: unknown) {
   if (!parsed.success) throw new PortalError("Check the submitted fields and try again.", 400);
   const input = parsed.data;
   if (adminActions.has(input.action) && user.role !== "admin" ||
+      employeeActions.has(input.action) && user.role !== "employee" ||
       input.action === "progress" && user.role === "customer" ||
       input.action === "change" && user.role !== "customer") throw new PortalError("Access denied.", 403);
   if ("startsAt" in input && (input.startsAt >= input.endsAt || input.startsAt <= new Date())) {
@@ -149,6 +162,13 @@ export async function applyOperation(user: User, raw: unknown) {
         }
         break;
       }
+      case "employee-settings": {
+        const [employee] = await db.update(users).set({
+          dispatchPriority: input.priority, payoutBasisPoints: input.share,
+        }).where(and(eq(users.id, input.employeeId), eq(users.role, "employee"))).returning({ id: users.id });
+        if (!employee) throw new PortalError("Contractor was not found.", 404);
+        break;
+      }
       case "employee-password": {
         const [employee] = await db.update(users).set({ passwordHash }).where(and(
           eq(users.id, input.employeeId), eq(users.role, "employee"),
@@ -174,8 +194,10 @@ export async function applyOperation(user: User, raw: unknown) {
         if (!input.active) await db.delete(sessions).where(eq(sessions.userId, employee.id));
         break;
       }
+      case "add-availability":
       case "shift": {
-        const [employee] = await db.select().from(users).where(and(eq(users.id, input.employeeId), eq(users.role, "employee"), eq(users.active, true)));
+        const employeeId = input.action === "shift" ? input.employeeId : user.id;
+        const [employee] = await db.select().from(users).where(and(eq(users.id, employeeId), eq(users.role, "employee"), eq(users.active, true)));
         if (!employee) throw new PortalError("Choose an employee.");
         const [overlap] = await db.select({ id: shifts.id }).from(shifts).where(and(
           eq(shifts.employeeId, employee.id), lt(shifts.startsAt, input.endsAt), gt(shifts.endsAt, input.startsAt),
@@ -184,17 +206,31 @@ export async function applyOperation(user: User, raw: unknown) {
         await db.insert(shifts).values({ employeeId: employee.id, startsAt: input.startsAt, endsAt: input.endsAt });
         break;
       }
+      case "update-shift":
+      case "withdraw-shift":
       case "remove-shift": {
-        const [shift] = await db.select().from(shifts).where(eq(shifts.id, input.id));
+        const [shift] = await db.select().from(shifts).where(and(eq(shifts.id, input.id),
+          input.action !== "remove-shift" ? eq(shifts.employeeId, user.id) : undefined));
+        const replacement = input.action === "update-shift" ? { startsAt: input.startsAt, endsAt: input.endsAt } : null;
         if (!shift) throw new PortalError("Shift was not found.", 404);
-        if (shift.startsAt <= new Date()) throw new PortalError("Only upcoming shifts can be removed.");
+        if (shift.startsAt <= new Date()) throw new PortalError("Only upcoming shifts can be changed.");
+        if (replacement) {
+          const [overlap] = await db.select({ id: shifts.id }).from(shifts).where(and(
+            eq(shifts.employeeId, shift.employeeId), ne(shifts.id, shift.id),
+            lt(shifts.startsAt, replacement.endsAt), gt(shifts.endsAt, replacement.startsAt),
+          )).limit(1);
+          if (overlap) throw new PortalError("You already have a shift at that time.");
+        }
         const [job] = await db.select({ id: bookings.id }).from(bookings)
           .innerJoin(appointmentWindows, eq(appointmentWindows.id, bookings.windowId)).where(and(
             eq(bookings.employeeId, shift.employeeId), ne(bookings.status, "cancelled"),
             lt(appointmentWindows.startsAt, shift.endsAt), gt(appointmentWindows.endsAt, shift.startsAt),
+            replacement ? or(lt(appointmentWindows.startsAt, replacement.startsAt),
+              gt(appointmentWindows.endsAt, replacement.endsAt)) : undefined,
           )).limit(1);
-        if (job) throw new PortalError("Unassign or move the employee's jobs before removing this shift.");
-        await db.delete(shifts).where(eq(shifts.id, shift.id));
+        if (job) throw new PortalError("This change would leave an assigned job uncovered. Ask an admin to reassign it first.");
+        if (replacement) await db.update(shifts).set(replacement).where(eq(shifts.id, shift.id));
+        else await db.delete(shifts).where(eq(shifts.id, shift.id));
         break;
       }
       case "assign": {
@@ -223,7 +259,11 @@ export async function applyOperation(user: User, raw: unknown) {
       }
       case "progress": {
         const prior = input.status === "in_progress" ? "confirmed" : "in_progress";
-        const [updated] = await db.update(bookings).set({ status: input.status }).where(and(
+        const completion = input.status === "completed" ? {
+          completedAt: new Date(),
+          completedPayoutBasisPoints: sql<number | null>`(select ${users.payoutBasisPoints} from ${users} where ${users.id} = ${bookings.employeeId})`,
+        } : {};
+        const [updated] = await db.update(bookings).set({ status: input.status, ...completion }).where(and(
           eq(bookings.id, input.bookingId), eq(bookings.status, prior),
           user.role === "employee" ? eq(bookings.employeeId, user.id) : undefined,
         )).returning();

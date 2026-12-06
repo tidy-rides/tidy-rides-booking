@@ -13,6 +13,7 @@ import { BookingCard, ProgressForm } from "@/components/portal/booking";
 import { OperationForm } from "@/components/portal/form";
 import { DateFields, Input, Panel, Pagination, Select, Toggle, pageNumber, rangeLabel } from "@/components/portal/shared";
 
+import { PayoutReport } from "@/components/portal/payout-report";
 import { AdminShell } from "@/components/portal/admin-shell";
 import { AdminDashboard } from "@/components/portal/admin-dashboard";
 import { AdminSchedule } from "@/components/portal/admin-calendar";
@@ -35,7 +36,7 @@ function CatalogEditor({ entry }: { entry?: typeof catalog.$inferSelect }) {
   </OperationForm>;
 }
 
-type AdminParams = { module?: string; page?: string; month?: string; contractor?: string; range?: string };
+type AdminParams = { module?: string; page?: string; month?: string; contractor?: string; range?: string; employee?: string; from?: string; to?: string };
 
 export default async function Page({ searchParams }: { searchParams: Promise<AdminParams> }) {
   const user = await currentUser();
@@ -48,6 +49,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Adm
       : selected === "requests" ? <Requests />
       : selected === "contractors" ? <Contractors />
       : selected === "schedule" || selected === "windows" ? <AdminSchedule module={selected} query={query} />
+      : selected === "reports" ? <PayoutReport query={query} />
       : selected === "coverage" ? <Coverage />
       : selected === "catalog" ? <Catalog />
       : <AdminDashboard range={query.range} />}
@@ -57,6 +59,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Adm
 function getStaff() {
   return getDb().select({
     id: users.id, email: users.email, active: users.active, hasPassword: users.passwordHash,
+    priority: users.dispatchPriority, share: users.payoutBasisPoints,
   }).from(users).where(eq(users.role, "employee")).orderBy(asc(users.email));
 }
 
@@ -124,6 +127,7 @@ async function Requests() {
 async function Contractors() {
   const staff = await getStaff();
   return <Panel id="contractors" title="Manage contractors">
+    <p className="mb-4 text-sm text-muted">Priority 1 is highest. Contractors without a priority are considered after ranked contractors.</p>
     <h3 className="mb-3 font-semibold">Add contractor</h3>
           <OperationForm operation="employee" label="Add contractor">
             <Input name="email" label="Contractor email" type="email" required />
@@ -131,8 +135,16 @@ async function Contractors() {
           <div className="mt-4 grid gap-2">
             {staff.map((employee) => <details key={employee.id} className="rounded-lg border border-edge p-3">
               <summary className="cursor-pointer break-all text-sm font-medium">
-                {employee.email} · {employee.active ? "Active" : "Inactive"}
+                {employee.email} · {employee.active ? "Active" : "Inactive"} · Priority {employee.priority ?? "unset"} · {employee.share === null ? "Share unset" : employee.share / 100 + "% share"}
               </summary>
+              <OperationForm operation="employee-settings" label="Save priority and share" className="mt-3">
+                <input type="hidden" name="employeeId" value={employee.id} />
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Input name="priority" label="Assignment priority" type="number" min={1} max={2147483647} defaultValue={employee.priority ?? ""} />
+                  <Input name="share" label="Payout share (%)" type="number" min={0} max={100} step=".01"
+                    defaultValue={employee.share === null ? "" : employee.share / 100} />
+                </div>
+              </OperationForm>
               <OperationForm operation="employee-password" label={employee.hasPassword ? "Reset password" : "Set password"} className="mt-3">
                 <input type="hidden" name="employeeId" value={employee.id} />
                 <Input name="password" label="New password (at least 14 characters)" type="password"
