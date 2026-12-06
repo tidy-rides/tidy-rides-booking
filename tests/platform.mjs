@@ -267,12 +267,31 @@ try {
   await staff.page.getByRole("heading", { name: "Assigned Jobs", exact: true }).waitFor();
   assert.equal(await staff.page.getByRole("region", { name: "Upcoming shifts" }).count(), 0);
   await staff.page.goto(base + "/employee?month=" + employeeMonth);
+  await staff.page.setViewportSize({ width: 375, height: 700 });
+  const addAvailability = staff.page.getByRole("button", { name: "Add availability" });
+  await addAvailability.click();
+  const addDialog = staff.page.getByRole("dialog", { name: "Add availability" });
+  await addDialog.waitFor();
+  const newShiftDate = new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit",
+  }).format(new Date(day(9)));
+  await addDialog.getByLabel("Start date", { exact: true }).fill(newShiftDate);
+  assert.equal(await addDialog.getByLabel("End date", { exact: true }).inputValue(), newShiftDate);
+  await addDialog.getByLabel("Start time", { exact: true }).fill("09:30");
+  await addDialog.getByLabel("End time", { exact: true }).fill("11:45");
+  assert.equal(await addDialog.evaluate((dialog) => dialog.scrollWidth > dialog.clientWidth), false);
+  await addDialog.getByRole("button", { name: "Add shift" }).click();
+  await addDialog.waitFor({ state: "hidden" });
+  assert.equal(await addAvailability.evaluate((button) => button === document.activeElement), true);
   await staff.page.getByText("Available", { exact: true }).first().click();
-  await staff.page.getByRole("link", { name: "Edit availability" }).first().click();
-  await staff.page.getByRole("heading", { name: "Edit availability" }).waitFor();
-  const startInput = staff.page.locator('input[name="startsAt"]:visible');
+  await staff.page.getByRole("button", { name: "Edit availability" }).first().click();
+  const editDialog = staff.page.getByRole("dialog", { name: "Edit availability" });
+  await editDialog.waitFor();
+  const startInput = editDialog.getByLabel("Start time", { exact: true });
   assert.equal(await startInput.getAttribute("step"), "60");
-  assert.match(await startInput.inputValue(), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
+  assert.match(await startInput.inputValue(), /^\d{2}:\d{2}$/);
+  await startInput.press("Escape");
+  await editDialog.waitFor({ state: "hidden" });
   await operate(staff.context, { action: "progress", bookingId: cash.id, status: "in_progress" });
   await operate(staff.context, { action: "progress", bookingId: cash.id, status: "completed" });
   await operate(operator.context, { ...settings, share: "25" });
