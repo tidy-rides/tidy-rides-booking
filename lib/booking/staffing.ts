@@ -1,15 +1,17 @@
 import { sql, type SQLWrapper } from "drizzle-orm";
 import { appointmentWindows, bookings, users } from "@/lib/db/schema";
-import { shifts } from "@/lib/db/operations";
+import { contractorZips, shifts } from "@/lib/db/operations";
 
 export function staffCapacityEnabled() {
-  return process.env.BOOKING_STAFF_CAPACITY === "true";
+  return process.env.BOOKING_STAFF_CAPACITY !== "false";
 }
 
-export function availableStaff(start: SQLWrapper, end: SQLWrapper, excludedBooking?: string) {
+export function availableStaff(start: SQLWrapper, end: SQLWrapper, zip: string, excludedBooking?: string, contractorId?: string) {
   return sql`
     select employee.id from ${users} employee
     where employee.role = 'employee' and employee.active
+      ${contractorId ? sql`and employee.id = ${contractorId}` : sql.empty()}
+      and exists (select 1 from ${contractorZips} coverage where coverage.employee_id = employee.id and coverage.zip = ${zip})
       and exists (select 1 from ${shifts} shift
         where shift.employee_id = employee.id
         and shift.starts_at <= ${start} and shift.ends_at >= ${end})
@@ -22,7 +24,7 @@ export function availableStaff(start: SQLWrapper, end: SQLWrapper, excludedBooki
   `;
 }
 
-export function staffForWindow(window: { startsAt: Date; endsAt: Date }, excludedBooking?: string) {
+export function staffForWindow(window: { startsAt: Date; endsAt: Date }, zip: string, excludedBooking?: string, contractorId?: string) {
   return availableStaff(sql`${window.startsAt.toISOString()}::timestamptz`,
-    sql`${window.endsAt.toISOString()}::timestamptz`, excludedBooking);
+    sql`${window.endsAt.toISOString()}::timestamptz`, zip, excludedBooking, contractorId);
 }

@@ -2,23 +2,25 @@ import Link from "next/link";
 import { and, asc, eq, gt, lt } from "drizzle-orm";
 import { requireRole } from "@/lib/auth/session";
 import { getDb } from "@/lib/db";
-import { shifts } from "@/lib/db/operations";
+import { contractorZips, shifts } from "@/lib/db/operations";
 import { portalBookings } from "@/lib/portal/operations";
 import { BookingCard, ProgressForm } from "@/components/portal/booking";
 import { calendarMonth, MonthCalendar } from "@/components/portal/month-calendar";
 import { ModuleShell } from "@/components/portal/module-shell";
 import { AvailabilityDialog } from "@/components/portal/availability-dialog";
-import { Pagination, pageNumber } from "@/components/portal/shared";
+import { OperationForm } from "@/components/portal/form";
+import { Panel, Pagination, pageNumber } from "@/components/portal/shared";
 
-const modules = [["availability", "Availability"], ["jobs", "Assigned Jobs"]] as const;
+const modules = [["availability", "Availability"], ["coverage", "Service ZIP Codes"], ["jobs", "Assigned Jobs"]] as const;
 type Query = { module?: string; page?: string; month?: string };
 
 export default async function Page({ searchParams }: { searchParams: Promise<Query> }) {
   const user = await requireRole("employee");
   const query = await searchParams;
-  const selected = query.module === "jobs" ? "jobs" : "availability";
+  const selected = query.module === "jobs" || query.module === "coverage" ? query.module : "availability";
   return <ModuleShell selected={selected} email={user.email} modules={modules} base="/employee" label="Employee modules">
     {selected === "jobs" ? <AssignedJobs user={user} page={pageNumber(query.page)} />
+      : selected === "coverage" ? <Coverage employeeId={user.id} />
       : <Availability employeeId={user.id} query={query} />}
   </ModuleShell>;
 }
@@ -61,4 +63,31 @@ async function AssignedJobs({ user, page }: { user: Awaited<ReturnType<typeof re
     </BookingCard>)}
     <Pagination page={page} next={jobs.length > 20} href="?module=jobs" />
   </section>;
+}
+
+async function Coverage({ employeeId }: { employeeId: string }) {
+  const zips = await getDb().select({ zip: contractorZips.zip }).from(contractorZips)
+    .where(eq(contractorZips.employeeId, employeeId)).orderBy(asc(contractorZips.zip));
+  return <Panel title="ZIP codes you serve">
+    <p className="mb-4 max-w-prose text-sm text-muted">You can receive jobs in these ZIP codes during your available shifts.</p>
+    <OperationForm operation="add-contractor-zips" label="Add ZIP codes">
+      <label className="grid max-w-md gap-1 text-sm font-medium">
+        ZIP codes to add
+        <textarea name="zips" rows={2} maxLength={1500} required aria-describedby="zip-entry-help"
+          className="min-w-0 rounded-lg border border-edge bg-white px-3 py-2 text-base" />
+      </label>
+      <p id="zip-entry-help" className="text-sm text-muted">Enter five-digit ZIP codes separated by commas, spaces, or new lines.</p>
+    </OperationForm>
+    <div className="mt-6 border-t border-edge pt-4">
+      {zips.length === 0 ? <p className="text-sm text-muted">You haven’t added any ZIP codes yet.</p> :
+        <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          {zips.map(({ zip }) => <li key={zip} className="rounded-lg border border-edge px-3 py-2">
+            <p className="mb-2 font-semibold tabular-nums">{zip}</p>
+            <OperationForm operation="remove-contractor-zip" label={"Remove " + zip}>
+              <input type="hidden" name="zip" value={zip} />
+            </OperationForm>
+          </li>)}
+        </ul>}
+    </div>
+  </Panel>;
 }

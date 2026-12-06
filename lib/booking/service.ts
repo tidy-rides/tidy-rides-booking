@@ -4,6 +4,7 @@ import { z } from "zod";
 import { getDb } from "@/lib/db";
 import { appointmentWindows, bookings, catalog, catalogItemExtras, serviceAreas, users, type BookingLine } from "@/lib/db/schema";
 import { allUsZipsEnabled, customerZip, nationwideWindowZip } from "./coverage";
+import { contractorZips } from "@/lib/db/operations";
 import { availableStaff, staffCapacityEnabled, staffForWindow } from "./staffing";
 import { pickupAndDeliveryService } from "./fulfillment";
 import { taxFor } from "./price";
@@ -55,6 +56,12 @@ export async function listWindows({ zip, serviceId }: z.infer<typeof coverageQue
   const [area] = await db.select().from(serviceAreas).where(and(eq(serviceAreas.zip, zip), eq(serviceAreas.active, true)));
   const nationwide = allUsZipsEnabled();
   if (!area && !nationwide) return { covered: false, windows: [] };
+  if (staffCapacityEnabled()) {
+    const [contractor] = await db.select({ id: contractorZips.employeeId }).from(contractorZips)
+      .innerJoin(users, eq(users.id, contractorZips.employeeId))
+      .where(and(eq(contractorZips.zip, zip), eq(users.role, "employee"), eq(users.active, true))).limit(1);
+    if (!contractor) return { covered: false, windows: [] };
+  }
   const windows = await db.select({
     id: appointmentWindows.id, startsAt: appointmentWindows.startsAt, endsAt: appointmentWindows.endsAt,
   }).from(appointmentWindows)
@@ -64,7 +71,7 @@ export async function listWindows({ zip, serviceId }: z.infer<typeof coverageQue
       eq(appointmentWindows.serviceId, serviceId),
       eq(appointmentWindows.active, true), eq(catalog.active, true), eq(catalog.kind, "service"), pickupAndDeliveryService,
       gt(appointmentWindows.startsAt, new Date()),
-      staffCapacityEnabled() ? sql`exists (${availableStaff(appointmentWindows.startsAt, appointmentWindows.endsAt)})` : sql`${appointmentWindows.capacity} > (
+      staffCapacityEnabled() ? sql`exists (${availableStaff(appointmentWindows.startsAt, appointmentWindows.endsAt, zip)})` : sql`${appointmentWindows.capacity} > (
         select count(*) from ${bookings}
         where ${bookings.windowId} = ${appointmentWindows.id} and ${bookings.status} <> 'cancelled'
       )`,
@@ -108,7 +115,7 @@ export async function reserve(input: z.infer<typeof bookingInput>) {
 
     let employeeId: string | undefined;
     if (staffCapacityEnabled()) {
-      const [available] = (await tx.execute<{ id: string }>(sql`${staffForWindow(window)} limit 1`)).rows;
+      const [available] = (await tx.execute<{ id: string }>(sql`${staffForWindow(window, input.zip)} limit 1`)).rows;
       if (!available) throw new BookingError("No contractors are available for that window. Choose another time.", 409);
       employeeId = available.id;
     } else {

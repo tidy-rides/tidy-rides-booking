@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, gt, gte, inArray, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { hashPassword } from "@/lib/auth/admin-password";
 import { loginLinks, sessions } from "@/lib/auth/schema";
@@ -6,7 +6,7 @@ import { pickupAndDeliveryService } from "@/lib/booking/fulfillment";
 import { getDb } from "@/lib/db";
 import { appointmentWindows, bookings, catalog, catalogItemExtras, serviceAreas, users } from "@/lib/db/schema";
 import { jobSteps, pickupPhotoMaxBytes, pickupPhotoStep } from "@/lib/booking/progress";
-import { changes, pickupPhotos, shifts } from "@/lib/db/operations";
+import { changes, contractorZips, pickupPhotos, shifts } from "@/lib/db/operations";
 import { queueNotification } from "@/lib/integrations/notifications";
 import { stripeClient } from "@/lib/integrations/payments";
 import { allUsZipsEnabled, customerZip, nationwideWindowZip, windowMatchesZip } from "@/lib/booking/coverage";
@@ -42,6 +42,9 @@ const schemas = z.discriminatedUnion("action", [
   z.object({ action: z.literal("employee"), email: z.string().trim().toLowerCase().pipe(z.email().max(254)) }),
   z.object({ action: z.literal("employee-password"), employeeId: uuid, password: z.string().min(14).max(256) }),
   z.object({ action: z.literal("employee-state"), employeeId: uuid, active: z.boolean() }),
+  z.object({ action: z.literal("add-contractor-zips"), zips: z.string().trim().min(1).max(1500)
+    .transform((value) => [...new Set(value.split(/[\s,]+/).filter(Boolean))]).pipe(z.array(zip).min(1).max(250)) }),
+  z.object({ action: z.literal("remove-contractor-zip"), zip }),
   z.object({ action: z.literal("employee-settings"), employeeId: uuid, priority: optionalPriority, share: optionalShare }),
   z.object({ action: z.literal("update-shift"), id: uuid, ...range }),
   z.object({ action: z.literal("add-availability"), ...range }),
@@ -63,7 +66,7 @@ export class PortalError extends Error {
 type User = typeof users.$inferSelect;
 const adminActions = new Set(["catalog", "item-extras", "area", "window", "window-settings", "employee", "employee-password", "employee-state", "employee-settings", "shift", "remove-shift", "assign", "cash-received", "cancel", "refund", "decision"]);
 
-const employeeActions = new Set(["update-shift", "add-availability", "withdraw-shift", "progress"]);
+const employeeActions = new Set(["update-shift", "add-availability", "withdraw-shift", "progress", "add-contractor-zips", "remove-contractor-zip"]);
 
 function ownedBy(user: User) {
   return or(eq(bookings.customerId, user.id), user.emailVerifiedAt
@@ -162,6 +165,20 @@ export async function applyOperation(user: User, raw: unknown) {
         }
         break;
       }
+      case "add-contractor-zips":
+        await db.insert(contractorZips).values(input.zips.map((zip) => ({ employeeId: user.id, zip }))).onConflictDoNothing();
+        break;
+      case "remove-contractor-zip": {
+        const [job] = await db.select({ id: bookings.id }).from(bookings)
+          .innerJoin(appointmentWindows, eq(appointmentWindows.id, bookings.windowId)).where(and(
+            eq(bookings.employeeId, user.id), gt(appointmentWindows.endsAt, new Date()),
+            inArray(bookings.status, ["awaiting_payment", "confirmed", "in_progress"]),
+            eq(sql`coalesce(${bookings.serviceZip}, ${appointmentWindows.zip})`, input.zip),
+          )).limit(1);
+        if (job) throw new PortalError("You have an upcoming job in this ZIP code. Ask an admin to reassign it first.");
+        await db.delete(contractorZips).where(and(eq(contractorZips.employeeId, user.id), eq(contractorZips.zip, input.zip)));
+        break;
+      }
       case "employee-settings": {
         const [employee] = await db.update(users).set({
           dispatchPriority: input.priority, payoutBasisPoints: input.share,
@@ -240,19 +257,9 @@ export async function applyOperation(user: User, raw: unknown) {
         if (window.endsAt <= new Date()) throw new PortalError("This appointment has already ended.");
         if (!input.employeeId && staffCapacityEnabled()) throw new PortalError("Choose a replacement contractor for this booking.");
         if (input.employeeId) {
-          const employeeId = input.employeeId;
-          const [shift] = await db.select({ id: shifts.id }).from(shifts).innerJoin(users, eq(users.id, shifts.employeeId)).where(and(
-            eq(shifts.employeeId, employeeId), eq(users.role, "employee"), eq(users.active, true),
-            lte(shifts.startsAt, window.startsAt), gte(shifts.endsAt, window.endsAt),
-          )).limit(1);
-          if (!shift) throw new PortalError("The employee needs a shift covering the whole appointment.");
-          const [conflict] = await db.select({ id: bookings.id }).from(bookings)
-            .innerJoin(appointmentWindows, eq(bookings.windowId, appointmentWindows.id)).where(and(
-              eq(bookings.employeeId, employeeId), ne(bookings.id, booking.id),
-              ne(bookings.status, "cancelled"),
-              lt(appointmentWindows.startsAt, window.endsAt), gt(appointmentWindows.endsAt, window.startsAt),
-            )).limit(1);
-          if (conflict) throw new PortalError("The employee has another job during this window.");
+          const zip = booking.serviceZip ?? window.zip;
+          const [available] = (await db.execute<{ id: string }>(sql`${staffForWindow(window, zip, booking.id, input.employeeId)} limit 1`)).rows;
+          if (!available) throw new PortalError("Choose a contractor who covers the customer’s ZIP and is free for the full appointment.");
         }
         await db.update(bookings).set({ employeeId: input.employeeId || null }).where(eq(bookings.id, booking.id));
         break;
@@ -363,7 +370,7 @@ export async function applyOperation(user: User, raw: unknown) {
             if ((!area && target.zip !== nationwideWindowZip) || !service) throw new PortalError("The service or area is no longer available.");
             let employeeId: string | null = null;
             if (staffCapacityEnabled()) {
-              const [available] = (await db.execute<{ id: string }>(sql`${staffForWindow(target, booking.id)} limit 1`)).rows;
+              const [available] = (await db.execute<{ id: string }>(sql`${staffForWindow(target, booking.serviceZip ?? original.zip, booking.id)} limit 1`)).rows;
               if (!available) throw new PortalError("No contractors are available for the requested window.");
               employeeId = available.id;
             } else {

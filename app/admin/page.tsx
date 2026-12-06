@@ -6,7 +6,7 @@ import { allUsZipsEnabled, nationwideWindowZip } from "@/lib/booking/coverage";
 import { pickupAndDeliveryService } from "@/lib/booking/fulfillment";
 import { currentUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db";
-import { changes } from "@/lib/db/operations";
+import { changes, contractorZips } from "@/lib/db/operations";
 import { appointmentWindows, bookings, catalog, catalogItemExtras, serviceAreas, users } from "@/lib/db/schema";
 import { portalBookings } from "@/lib/portal/operations";
 import { BookingCard } from "@/components/portal/booking";
@@ -65,17 +65,31 @@ function getStaff() {
 
 async function Jobs({ user, page }: { user: NonNullable<Awaited<ReturnType<typeof currentUser>>>; page: number }) {
   const [staff, jobs] = await Promise.all([getStaff(), portalBookings(user, 21, (page - 1) * 20)]);
+  const zips = [...new Set(jobs.map(({ booking, window }) => booking.serviceZip ?? window.zip))];
+  const coverage = zips.length ? await getDb().select().from(contractorZips).where(inArray(contractorZips.zip, zips)) : [];
+  const staffByZip = new Map<string, Set<string>>();
+  for (const { zip, employeeId } of coverage) {
+    const eligible = staffByZip.get(zip) ?? new Set<string>();
+    eligible.add(employeeId);
+    staffByZip.set(zip, eligible);
+  }
   const staffed = staffCapacityEnabled();
-  const employeeOptions = staff.filter((employee) => employee.active).map((employee) => <option key={employee.id} value={employee.id}>{employee.email}</option>);
   return <Panel id="jobs" title="Bookings">
       {!jobs.length && <p className="text-muted">No bookings on this page.</p>}
-      {jobs.slice(0, 20).map(({ booking, window }) => <BookingCard key={booking.id} booking={booking} window={window} showContact showPayment>
-        {booking.status === "confirmed" && window.endsAt > new Date() && <OperationForm operation="assign" label="Save assignment">
+      {jobs.slice(0, 20).map(({ booking, window }) => {
+        const covering = staffByZip.get(booking.serviceZip ?? window.zip);
+        const options = staff.filter((employee) => employee.active && covering?.has(employee.id));
+        const assigned = staff.find(({ id }) => id === booking.employeeId);
+        const selected = options.some(({ id }) => id === booking.employeeId) ? booking.employeeId! : "";
+        return <BookingCard key={booking.id} booking={booking} window={window} showContact showPayment>
+        {assigned && <p className="text-sm text-muted">Assigned to {assigned.email}</p>}
+        {booking.status === "confirmed" && window.endsAt > new Date() && (options.length || !staffed ? <OperationForm operation="assign" label="Save assignment">
           <input type="hidden" name="bookingId" value={booking.id} />
-          <Select name="employeeId" label="Assigned employee" defaultValue={booking.employeeId ?? ""}>
-            {(!staffed || !booking.employeeId) && <option value="" disabled={staffed}>Unassigned</option>}{employeeOptions}
+          <Select name="employeeId" label="Assigned employee" defaultValue={selected} required={staffed}>
+            <option value="" disabled={staffed}>{staffed ? "Choose a contractor" : "Unassigned"}</option>
+            {options.map(({ id, email }) => <option key={id} value={id}>{email}</option>)}
           </Select>
-        </OperationForm>}
+        </OperationForm> : <p className="text-sm text-muted">No active contractor covers this ZIP code.</p>)}
         {booking.status === "confirmed" && <details className="rounded-lg border border-edge p-3">
           <summary className="cursor-pointer text-sm font-medium">Cancel booking</summary>
           <OperationForm operation="cancel" label="Cancel booking" className="mt-3">
@@ -93,7 +107,8 @@ async function Jobs({ user, page }: { user: NonNullable<Awaited<ReturnType<typeo
               <input type="hidden" name="bookingId" value={booking.id} />
             </OperationForm>}
         </div>
-      </BookingCard>)}
+      </BookingCard>;
+      })}
       <Pagination page={page} next={jobs.length > 20} href="?module=jobs" />
     </Panel>;
 }

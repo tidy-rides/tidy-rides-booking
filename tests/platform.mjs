@@ -240,7 +240,17 @@ try {
   await operate(operator.context, { action: "assign", bookingId: cash.id, employeeId: employee }, 409);
   await operate(operator.context, { action: "shift", employeeId: employee, startsAt: day(1), endsAt: day(7) });
   await operate(operator.context, { action: "shift", employeeId: employee, startsAt: day(2), endsAt: day(8) }, 409);
+  await operate(operator.context, { action: "assign", bookingId: cash.id, employeeId: employee }, 409);
+  await operate(customer.context, { action: "add-contractor-zips", zips: "92626" }, 403);
+  await operate(staff.context, { action: "add-contractor-zips", zips: "00000" }, 400);
+  await staff.page.goto(base + "/employee?module=coverage");
+  await staff.page.getByLabel("ZIP codes to add").fill("92626, 10001\n00501");
+  await staff.page.getByRole("button", { name: "Add ZIP codes" }).click();
+  await staff.page.getByRole("button", { name: "Remove 00501" }).waitFor();
+  await staff.page.getByRole("button", { name: "Remove 00501" }).click();
+  await staff.page.getByRole("button", { name: "Remove 00501" }).waitFor({ state: "hidden" });
   await operate(operator.context, { action: "assign", bookingId: cash.id, employeeId: employee });
+  await operate(staff.context, { action: "remove-contractor-zip", zip: "92626" }, 409);
   assert.equal((await list(staff.context))[0].id, cash.id);
   await operate(operator.context, { action: "employee-state", employeeId: employee, active: false }, 409);
   await operate(customer.context, { action: "change", bookingId: cash.id, windowId: windows[1], reason: "New time" });
@@ -496,12 +506,16 @@ try {
   const priorityEnd = new Date(Date.parse(priorityStart) + 3600000).toISOString();
   await operate(operator.context, { action: "window", zip: "92626", serviceId: service, capacity: 1,
     startsAt: priorityStart, endsAt: priorityEnd });
+  await operate(operator.context, { action: "window", zip: "00000", serviceId: service, capacity: 1,
+    startsAt: priorityStart, endsAt: priorityEnd });
   await operate(contractor, { action: "add-availability", startsAt: priorityStart, endsAt: priorityEnd });
   await operate(operator.context, { action: "shift", employeeId: calendarContractor, startsAt: priorityStart, endsAt: priorityEnd });
   const { rows: [foreignShift] } = await database.query("select id from shifts where employee_id=$1 and starts_at=$2",
     [calendarContractor, priorityStart]);
   await operate(contractor, { action: "withdraw-shift", id: foreignShift.id }, 404);
   await operate(operator.context, { action: "employee-settings", employeeId: calendarContractor, priority: 1, share: "50" });
+  const secondContractor = await signIn(calendarEmail);
+  await operate(secondContractor.context, { action: "add-contractor-zips", zips: "92626" });
   const { rows: [priorityWindow] } = await database.query("select id from appointment_windows where zip='92626' and starts_at=$1",
     [priorityStart]);
   const stopped = new Promise((resolve) => app.once("exit", resolve));
@@ -516,6 +530,18 @@ try {
     try { ready = (await fetch(base + "/book")).ok; } catch { await wait(200); }
   }
   assert.ok(ready, "Staffed Next.js did not start");
+  const { rows: [sharedWindow] } = await database.query("select id from appointment_windows where zip='00000' and starts_at=$1",
+    [priorityStart]);
+  assert.deepEqual(await lookup("96813"), { covered: false, windows: [] });
+  assert.ok((await lookup("10001")).windows.some(({ id }) => id === sharedWindow.id));
+  const crossZip = { ...card, requestId: randomUUID(), paymentMethod: "cash", zip: "96813", windowId: sharedWindow.id };
+  await details(await book(crossZip), 409);
+  const zipJob = await details(await book({ ...crossZip, requestId: randomUUID(), zip: "10001" }), 201);
+  const { rows: [zipAssignment] } = await database.query("select employee_id from bookings where id=$1", [zipJob.id]);
+  assert.equal(zipAssignment.employee_id, employee);
+  assert.ok(!(await lookup("10001")).windows.some(({ id }) => id === sharedWindow.id));
+  await operate(operator.context, { action: "assign", bookingId: zipJob.id, employeeId: calendarContractor }, 409);
+  await operate(operator.context, { action: "cancel", bookingId: zipJob.id, reason: "Fixture completed" });
   for (const expectedEmployee of [calendarContractor, employee]) {
     const result = await details(await book({ ...card, requestId: randomUUID(), paymentMethod: "cash", windowId: priorityWindow.id }), 201);
     const { rows: [assigned] } = await database.query("select employee_id from bookings where id=$1", [result.id]);
