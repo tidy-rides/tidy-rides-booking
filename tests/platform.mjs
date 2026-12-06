@@ -249,6 +249,16 @@ try {
   await staff.page.getByRole("button", { name: "Remove 00501" }).waitFor();
   await staff.page.getByRole("button", { name: "Remove 00501" }).click();
   await staff.page.getByRole("button", { name: "Remove 00501" }).waitFor({ state: "hidden" });
+  await operator.page.goto(base + "/admin?module=coverage");
+  const contractorZips = operator.page.getByRole("list", { name: "ZIP codes for " + employeeEmail });
+  await contractorZips.getByText("92626", { exact: true }).waitFor();
+  const zipSearch = operator.page.getByLabel("Search ZIP code");
+  await zipSearch.fill("92626");
+  await operator.page.getByText("92626 is covered.", { exact: true }).waitFor();
+  await operator.page.getByRole("list", { name: "Active contractors covering this ZIP code" }).getByText(employeeEmail).waitFor();
+  await zipSearch.fill("96813");
+  await operator.page.getByText("96813 is not covered.", { exact: true }).waitFor();
+  assert.equal((await staff.context.request.get(base + "/api/admin/zip-coverage?zip=92626")).status(), 403);
   await operate(operator.context, { action: "assign", bookingId: cash.id, employeeId: employee });
   await operate(staff.context, { action: "remove-contractor-zip", zip: "92626" }, 409);
   assert.equal((await list(staff.context))[0].id, cash.id);

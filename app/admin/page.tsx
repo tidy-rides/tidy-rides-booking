@@ -13,6 +13,7 @@ import { BookingCard } from "@/components/portal/booking";
 import { OperationForm } from "@/components/portal/form";
 import { DateFields, Input, Panel, Pagination, Select, Toggle, pageNumber, rangeLabel } from "@/components/portal/shared";
 
+import { ZipCoverageLookup } from "@/components/portal/zip-coverage-lookup";
 import { PayoutReport } from "@/components/portal/payout-report";
 import { AdminShell } from "@/components/portal/admin-shell";
 import { AdminDashboard } from "@/components/portal/admin-dashboard";
@@ -174,11 +175,39 @@ async function Contractors() {
 }
 
 async function Coverage() {
-  const areas = await getDb().select().from(serviceAreas).orderBy(asc(serviceAreas.zip));
-  const nationwide = allUsZipsEnabled();
+  const db = getDb();
+  const [areas, staff, assignments] = await Promise.all([
+    db.select().from(serviceAreas).orderBy(asc(serviceAreas.zip)),
+    getStaff(),
+    db.select().from(contractorZips).orderBy(asc(contractorZips.zip)),
+  ]);
+  const zipsByContractor = new Map<string, string[]>();
+  for (const { employeeId, zip } of assignments) {
+    const zips = zipsByContractor.get(employeeId) ?? [];
+    zips.push(zip);
+    zipsByContractor.set(employeeId, zips);
+  }
   const listedAreas = areas.filter((area) => area.zip !== nationwideWindowZip);
-  return <Panel id="coverage" title="ZIP coverage">
-      {nationwide && <p className="mb-3 text-sm text-muted">All US ZIP codes are enabled for nationwide windows.</p>}
+  return <div className="grid gap-5">
+    <ZipCoverageLookup />
+    <Panel id="contractor-zip-directory" title="Contractor ZIP codes">
+      {staff.length ? <ul className="grid gap-3">
+        {staff.map(({ id, email, active }) => {
+          const zips = zipsByContractor.get(id) ?? [];
+          return <li key={id} className="rounded-xl border border-edge p-4">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+              <h3 className="min-w-0 break-all font-semibold">{email}</h3>
+              <span className="text-sm text-muted">{active ? "Active" : "Inactive"} · {zips.length} {zips.length === 1 ? "ZIP code" : "ZIP codes"}</span>
+            </div>
+            {zips.length ? <ul className="mt-3 flex flex-wrap gap-2" aria-label={"ZIP codes for " + email}>
+              {zips.map((zip) => <li key={zip} className="rounded-md bg-cream px-2.5 py-1 text-sm tabular-nums">{zip}</li>)}
+            </ul> : <p className="mt-2 text-sm text-muted">No ZIP codes added.</p>}
+          </li>;
+        })}
+      </ul> : <p className="text-sm text-muted">No contractors have been added.</p>}
+    </Panel>
+    <Panel id="coverage" title="Service area settings">
+      {allUsZipsEnabled() && <p className="mb-3 text-sm text-muted">All US ZIP codes are enabled for nationwide windows.</p>}
       <OperationForm operation="area" label="Save ZIP">
         <Input name="zip" label="ZIP code" inputMode="numeric" pattern="[0-9]{5}" required />
         <Toggle label="Accept bookings" checked />
@@ -186,7 +215,8 @@ async function Coverage() {
       <ul className="mt-4 flex flex-wrap gap-2">{listedAreas.map((area) => <li key={area.zip} className="rounded-lg bg-cream px-3 py-1 text-sm">
         {area.zip} · {area.active ? "Active" : "Inactive"}
       </li>)}</ul>
-    </Panel>;
+    </Panel>
+  </div>;
 }
 
 async function Catalog() {
