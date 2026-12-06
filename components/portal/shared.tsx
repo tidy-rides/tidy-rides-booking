@@ -21,10 +21,10 @@ export function Toggle({ label, checked = false }: { label: string; checked?: bo
 export function DateFields({ shift }: { shift?: { startsAt: Date; endsAt: Date } } = {}) {
   const zone = process.env.BOOKING_TIME_ZONE || "UTC";
   const local = (value?: Date) => value && Temporal.Instant.fromEpochMilliseconds(value.getTime())
-    .toZonedDateTimeISO(zone).toPlainDateTime().toString({ smallestUnit: "second" });
+    .toZonedDateTimeISO(zone).toPlainDateTime().toString({ smallestUnit: "minute" });
   return <div className="grid gap-3 sm:grid-cols-2">
-    <Input label={"Starts at (" + zone + ")"} name="startsAt" type="datetime-local" defaultValue={local(shift?.startsAt)} step={1} required />
-    <Input label={"Ends at (" + zone + ")"} name="endsAt" type="datetime-local" defaultValue={local(shift?.endsAt)} step={1} required />
+    <Input label={"Starts at (" + zone + ")"} name="startsAt" type="datetime-local" defaultValue={local(shift?.startsAt)} step={60} required />
+    <Input label={"Ends at (" + zone + ")"} name="endsAt" type="datetime-local" defaultValue={local(shift?.endsAt)} step={60} required />
   </div>;
 }
 

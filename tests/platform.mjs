@@ -261,10 +261,18 @@ try {
     timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit",
   }).format(new Date(day(2)));
   await staff.page.goto(base + "/employee?month=" + employeeMonth);
-  await staff.page.getByRole("heading", { name: "Upcoming shifts" }).waitFor();
+  await staff.page.getByRole("heading", { name: "Availability", exact: true }).waitFor();
+  assert.equal(await staff.page.getByRole("region", { name: "Assigned jobs list" }).count(), 0);
+  await staff.page.getByRole("link", { name: "Assigned Jobs", exact: true }).click();
+  await staff.page.getByRole("heading", { name: "Assigned Jobs", exact: true }).waitFor();
+  assert.equal(await staff.page.getByRole("region", { name: "Upcoming shifts" }).count(), 0);
+  await staff.page.goto(base + "/employee?month=" + employeeMonth);
   await staff.page.getByText("Available", { exact: true }).first().click();
   await staff.page.getByRole("link", { name: "Edit availability" }).first().click();
   await staff.page.getByRole("heading", { name: "Edit availability" }).waitFor();
+  const startInput = staff.page.locator('input[name="startsAt"]:visible');
+  assert.equal(await startInput.getAttribute("step"), "60");
+  assert.match(await startInput.inputValue(), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
   await operate(staff.context, { action: "progress", bookingId: cash.id, status: "in_progress" });
   await operate(staff.context, { action: "progress", bookingId: cash.id, status: "completed" });
   await operate(operator.context, { ...settings, share: "25" });
@@ -425,14 +433,14 @@ try {
     await employeeLogin.getByRole("button", { name: "Sign in", exact: true }).click();
   };
   await tryPassword();
-  await employeeLogin.getByRole("heading", { name: "Employee portal" }).waitFor();
+  await employeeLogin.getByRole("heading", { name: "Availability", exact: true }).waitFor();
   await operate(operator.context, { action: "employee-state", employeeId: employee, active: false });
   assert.equal((await contractor.request.get(base + "/api/portal")).status(), 401);
   await tryPassword();
   await employeeLogin.getByRole("alert").waitFor();
   await operate(operator.context, { action: "employee-state", employeeId: employee, active: true });
   await tryPassword();
-  await employeeLogin.getByRole("heading", { name: "Employee portal" }).waitFor();
+  await employeeLogin.getByRole("heading", { name: "Availability", exact: true }).waitFor();
   console.log("Passed contractor password setup, session revocation, deactivation, and reactivation.");
 
   const priorityStart = day(11);
