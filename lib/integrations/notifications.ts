@@ -1,17 +1,18 @@
 import { and, asc, eq, gt, isNull, lte, or } from "drizzle-orm";
 import { getDb } from "@/lib/db";
-import { notifications } from "@/lib/db/operations";
+import { pickupPhotoEvent } from "@/lib/booking/progress";
+import { notifications, pickupPhotos } from "@/lib/db/operations";
 import type { bookings } from "@/lib/db/schema";
 import { DeliveryError, emailEnabled, sendEmail, sendSms, smsEnabled } from "./providers";
 
 type Transaction = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
 
-export async function queueNotification(tx: Transaction, booking: typeof bookings.$inferSelect, event: string, message: string, availableAt?: Date) {
+export async function queueNotification(tx: Transaction, booking: typeof bookings.$inferSelect, event: string, message: string, availableAt?: Date, emailOnly = false) {
   const subject = "Tidy Rides booking update";
   const body = message + " Booking reference: " + booking.id + ".";
   const recipients: { channel: "email" | "sms"; recipient: string }[] = [];
   if (emailEnabled()) recipients.push({ channel: "email", recipient: booking.email });
-  if (smsEnabled() && booking.smsConsent && /^\+[1-9]\d{7,14}$/.test(booking.phone)) {
+  if (!emailOnly && smsEnabled() && booking.smsConsent && /^\+[1-9]\d{7,14}$/.test(booking.phone)) {
     recipients.push({ channel: "sms", recipient: booking.phone });
   }
   if (recipients.length) await tx.insert(notifications).values(
@@ -43,8 +44,16 @@ export async function deliverNotifications() {
   await Promise.all(jobs.map(async (job) => {
     const lease = and(eq(notifications.id, job.id), eq(notifications.attempts, job.attempts), gt(notifications.leaseUntil, now));
     try {
-      if (job.channel === "email") await sendEmail(job.recipient, job.subject, job.body, "booking/" + job.id);
-      else await sendSms(job.recipient, job.body);
+      if (job.channel === "email") {
+        let attachment;
+        if (job.event === pickupPhotoEvent) {
+          const [photo] = await db.select({ jpeg: pickupPhotos.jpeg }).from(pickupPhotos)
+            .where(eq(pickupPhotos.bookingId, job.bookingId));
+          if (!photo) throw new DeliveryError(false);
+          attachment = { filename: "pickup-photo.jpg", content: photo.jpeg.toString("base64") };
+        }
+        await sendEmail(job.recipient, job.subject, job.body, "booking/" + job.id, attachment);
+      } else await sendSms(job.recipient, job.body);
     } catch (error) {
       const retry = job.attempts < 5 && (error instanceof DeliveryError
         ? error.retryable && !error.ambiguous : job.channel === "email");

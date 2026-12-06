@@ -57,7 +57,7 @@ async function AssignedJobs({ user, page }: { user: Awaited<ReturnType<typeof re
   return <section aria-label="Assigned jobs list" className="min-w-0 rounded-xl border border-edge bg-white p-4 sm:p-6">
     {!jobs.length && <p className="text-muted">No jobs on this page.</p>}
     {jobs.slice(0, 20).map(({ booking, window }) => <BookingCard key={booking.id} booking={booking} window={window} showContact>
-      <ProgressForm id={booking.id} status={booking.status} />
+      <ProgressForm id={booking.id} status={booking.status} jobStep={booking.jobStep} />
     </BookingCard>)}
     <Pagination page={page} next={jobs.length > 20} href="?module=jobs" />
   </section>;

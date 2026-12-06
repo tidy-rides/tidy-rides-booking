@@ -94,6 +94,7 @@ export const bookings = pgTable("bookings", {
   nextCleaningAt: timestamp("next_cleaning_at", { withTimezone: true }),
   paymentMethod: paymentMethod("payment_method").notNull().default("cash"),
   paymentStatus: paymentStatus("payment_status").notNull().default("due"),
+  jobStep: integer("job_step").notNull().default(0),
   completedAt: timestamp("completed_at", { withTimezone: true }),
   completedPayoutBasisPoints: integer("completed_payout_basis_points"),
   paidAt: timestamp("paid_at", { withTimezone: true }),
@@ -106,6 +107,7 @@ export const bookings = pgTable("bookings", {
   status: bookingStatus().notNull().default("confirmed"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
+  check("booking_job_step_valid", sql`${table.jobStep} between 0 and 7`),
   index("booking_window_status").on(table.windowId, table.status),
   index("booking_customer").on(table.customerId),
   index("booking_employee").on(table.employeeId),

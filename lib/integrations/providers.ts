@@ -22,7 +22,7 @@ export class DeliveryError extends Error {
   constructor(readonly retryable: boolean, readonly ambiguous = false) { super("Notification delivery failed"); }
 }
 
-export async function sendEmail(to: string, subject: string, text: string, key: string) {
+export async function sendEmail(to: string, subject: string, text: string, key: string, attachment?: { filename: string; content: string }) {
   if (!emailEnabled()) throw new DeliveryError(false);
   const response = await fetch("https://api.resend.com/emails", {
     method: "POST",
@@ -31,7 +31,7 @@ export async function sendEmail(to: string, subject: string, text: string, key: 
       "Content-Type": "application/json",
       "Idempotency-Key": key,
     },
-    body: JSON.stringify({ from: process.env.EMAIL_FROM, to: [to], subject, text }),
+    body: JSON.stringify({ from: process.env.EMAIL_FROM, to: [to], subject, text, ...(attachment ? { attachments: [attachment] } : {}) }),
     signal: AbortSignal.timeout(8000),
   });
   if (!response.ok) throw new DeliveryError(response.status === 429 || response.status >= 500);

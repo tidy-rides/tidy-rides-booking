@@ -64,6 +64,13 @@
       "when": 1796553397839,
       "tag": "0008_dapper_scarecrow",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1796557761300,
+      "tag": "0009_lying_wither",
+      "breakpoints": true
     }
   ]
 }

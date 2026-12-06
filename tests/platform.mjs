@@ -234,7 +234,7 @@ try {
   await customer.page.goto(customer.link);
   await customer.page.getByRole("button", { name: "Confirm sign-in" }).click();
   await customer.page.getByText("This link is expired or already used.", { exact: false }).waitFor();
-  await operate(staff.context, { action: "progress", bookingId: cash.id, status: "in_progress" }, 409);
+  await operate(staff.context, { action: "progress", bookingId: cash.id, step: 1 }, 409);
   await operate(customer.context, { action: "employee", email: "blocked@example.test" }, 403);
   await operate(outsider.context, { action: "change", bookingId: cash.id, windowId: "", reason: "Not mine" }, 409);
   await operate(operator.context, { action: "assign", bookingId: cash.id, employeeId: employee }, 409);
@@ -292,8 +292,25 @@ try {
   assert.match(await startInput.inputValue(), /^\d{2}:\d{2}$/);
   await startInput.press("Escape");
   await editDialog.waitFor({ state: "hidden" });
-  await operate(staff.context, { action: "progress", bookingId: cash.id, status: "in_progress" });
-  await operate(staff.context, { action: "progress", bookingId: cash.id, status: "completed" });
+  const advance = (step, expected) => operate(staff.context, { action: "progress", bookingId: cash.id, step }, expected);
+  await advance(2, 409);
+  await advance(1);
+  await advance(1, 409);
+  await advance(2);
+  await advance(3, 422);
+  await staff.page.goto(base + "/employee?module=jobs");
+  const photo = staff.page.locator('input[type="file"][capture="environment"]');
+  await photo.setInputFiles({ name: "pickup.png", mimeType: "image/png",
+    buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aN1sAAAAASUVORK5CYII=", "base64") });
+  await staff.page.getByRole("button", { name: "Arrived at Service Center", exact: true }).waitFor();
+  const { rows: [pickup] } = await database.query("select encode(jpeg, 'base64') as image from pickup_photos where booking_id=$1", [cash.id]);
+  assert.ok(pickup.image.startsWith("/9j/"));
+  await operator.page.goto(base + "/admin?module=jobs");
+  await operator.page.getByText("Picked Up from Customer Location", { exact: true }).waitFor();
+  for (const step of [4, 5, 6, 7]) await advance(step);
+  const { rows: queuedSteps } = await database.query(
+    "select event, channel from notifications where booking_id=$1 and event like 'job-step/%' order by event", [cash.id]);
+  assert.deepEqual(queuedSteps, Array.from({ length: 7 }, (_, index) => ({ event: "job-step/" + (index + 1), channel: "email" })));
   await operate(operator.context, { ...settings, share: "25" });
   await operator.page.goto(base + "/admin?module=reports");
   await operator.page.getByRole("cell", { name: "$90.90", exact: true }).waitFor();
@@ -417,6 +434,17 @@ try {
   assert.equal(delivered.attempts, 2);
   assert.ok(messages.some((message) => message.smsTo === "+15550000000"));
   assert.ok(messages.some((message) => message.subject === "Tidy Rides booking update"));
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const { rows: [state] } = await database.query(
+      "select count(*)::integer as sent from notifications where booking_id=$1 and event like 'job-step/%' and delivered_at is not null", [cash.id]);
+    if (state.sent === 7) break;
+    assert.equal((await worker(true)).status, 200);
+  }
+  const { rows: [sentSteps] } = await database.query(
+    "select count(*)::integer as count from notifications where booking_id=$1 and event like 'job-step/%' and delivered_at is not null", [cash.id]);
+  assert.equal(sentSteps.count, 7);
+  assert.ok(messages.some((message) => message.attachments?.some(
+    ({ filename, content }) => filename === "pickup-photo.jpg" && content === pickup.image.replace(/\s/g, ""))));
   await customer.page.goto(base + "/customer");
   await customer.page.getByRole("button", { name: "Sign out" }).click();
   await customer.page.waitForURL(base + "/sign-in");

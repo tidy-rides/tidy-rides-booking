@@ -84,7 +84,7 @@ async function Jobs({ user, page }: { user: NonNullable<Awaited<ReturnType<typeo
           </OperationForm>
         </details>}
         <div className="flex flex-wrap gap-3">
-          <ProgressForm id={booking.id} status={booking.status} />
+          <ProgressForm id={booking.id} status={booking.status} jobStep={booking.jobStep} />
           {booking.paymentMethod === "cash" && booking.paymentStatus === "due" && booking.status !== "cancelled" &&
             <OperationForm operation="cash-received" label="Record cash received">
               <input type="hidden" name="bookingId" value={booking.id} />

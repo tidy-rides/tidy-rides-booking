@@ -12,6 +12,11 @@ export async function submitOperation(_: { message: string; ok?: boolean }, form
   try {
     await applyOperation(user, input);
     revalidatePath("/" + user.role);
+    if (form.get("action") === "progress") {
+      revalidatePath("/admin");
+      revalidatePath("/employee");
+      revalidatePath("/customer");
+    }
     if (form.get("action") === "item-extras") {
       revalidatePath("/book");
       revalidatePath("/embed/book");

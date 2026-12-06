@@ -5,7 +5,8 @@ import { loginLinks, sessions } from "@/lib/auth/schema";
 import { pickupAndDeliveryService } from "@/lib/booking/fulfillment";
 import { getDb } from "@/lib/db";
 import { appointmentWindows, bookings, catalog, catalogItemExtras, serviceAreas, users } from "@/lib/db/schema";
-import { changes, shifts } from "@/lib/db/operations";
+import { jobSteps, pickupPhotoMaxBytes, pickupPhotoStep } from "@/lib/booking/progress";
+import { changes, pickupPhotos, shifts } from "@/lib/db/operations";
 import { queueNotification } from "@/lib/integrations/notifications";
 import { stripeClient } from "@/lib/integrations/payments";
 import { allUsZipsEnabled, customerZip, nationwideWindowZip, windowMatchesZip } from "@/lib/booking/coverage";
@@ -48,7 +49,7 @@ const schemas = z.discriminatedUnion("action", [
   z.object({ action: z.literal("shift"), employeeId: uuid, ...range }),
   z.object({ action: z.literal("remove-shift"), id: uuid }),
   z.object({ action: z.literal("assign"), bookingId: uuid, employeeId: uuid.or(z.literal("")) }),
-  z.object({ action: z.literal("progress"), bookingId: uuid, status: z.enum(["in_progress", "completed"]) }),
+  z.object({ action: z.literal("progress"), bookingId: uuid, step: z.coerce.number().int().min(1).max(jobSteps.length), photo: z.string().max(4 * Math.ceil(pickupPhotoMaxBytes / 3)).optional() }),
   z.object({ action: z.literal("cash-received"), bookingId: uuid }),
   z.object({ action: z.literal("cancel"), bookingId: uuid, reason: z.string().trim().min(1).max(500) }),
   z.object({ action: z.literal("refund"), bookingId: uuid }),
@@ -258,18 +259,28 @@ export async function applyOperation(user: User, raw: unknown) {
         break;
       }
       case "progress": {
-        const prior = input.status === "in_progress" ? "confirmed" : "in_progress";
-        const completion = input.status === "completed" ? {
+        const step = jobSteps[input.step - 1];
+        const pickedUp = input.step === pickupPhotoStep;
+        const completed = input.step === jobSteps.length;
+        const photo = pickedUp && input.photo && /^[A-Za-z0-9+/]+={0,2}$/.test(input.photo) ? Buffer.from(input.photo, "base64") : null;
+        if (pickedUp && (!photo || photo.length < 4 || photo.length > pickupPhotoMaxBytes ||
+            photo.readUInt16BE(0) !== 0xffd8 || photo.readUInt16BE(photo.length - 2) !== 0xffd9)) {
+          throw new PortalError("Take or choose a pickup photo before saving this step.", 422);
+        }
+        const completion = completed ? {
           completedAt: new Date(),
           completedPayoutBasisPoints: sql<number | null>`(select ${users.payoutBasisPoints} from ${users} where ${users.id} = ${bookings.employeeId})`,
         } : {};
-        const [updated] = await db.update(bookings).set({ status: input.status, ...completion }).where(and(
-          eq(bookings.id, input.bookingId), eq(bookings.status, prior),
+        const [updated] = await db.update(bookings).set({
+          jobStep: input.step, status: completed ? "completed" : "in_progress", ...completion,
+        }).where(and(eq(bookings.id, input.bookingId), eq(bookings.jobStep, input.step - 1),
+          input.step === 1 ? inArray(bookings.status, ["confirmed", "in_progress"]) : eq(bookings.status, "in_progress"),
           user.role === "employee" ? eq(bookings.employeeId, user.id) : undefined,
         )).returning();
         if (!updated) throw new PortalError("This job is unavailable or has already changed.");
-        await queueNotification(tx, updated, input.status, input.status === "completed" ? "Your cleaning is complete." : "Your cleaning is in progress.");
-        if (input.status === "completed" && updated.repeatMonths) {
+        if (photo) await db.insert(pickupPhotos).values({ bookingId: updated.id, jpeg: photo });
+        await queueNotification(tx, updated, "job-step/" + input.step, step.message, undefined, true);
+        if (completed && updated.repeatMonths) {
           const [window] = await db.select().from(appointmentWindows).where(eq(appointmentWindows.id, updated.windowId));
           const next = nextCleaning(window.startsAt, updated.repeatMonths, process.env.BOOKING_TIME_ZONE || "UTC");
           await db.update(bookings).set({ nextCleaningAt: next }).where(eq(bookings.id, updated.id));

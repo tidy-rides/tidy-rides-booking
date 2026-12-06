@@ -1,5 +1,7 @@
 import type { ReactNode } from "react";
 import type { appointmentWindows, bookings } from "@/lib/db/schema";
+import { jobSteps, pickupPhotoStep } from "@/lib/booking/progress";
+import { PickupPhoto } from "./pickup-photo";
 import { OperationForm } from "./form";
 import { displayStatus, moneyLabel, rangeLabel } from "./shared";
 
@@ -10,7 +12,7 @@ export function BookingCard({ booking, window, showContact, showPayment, childre
   return <article className="grid gap-3 border-t border-edge py-4 first:border-t-0">
     <div className="flex flex-wrap items-baseline justify-between gap-2">
       <h3 className="text-lg font-semibold">{rangeLabel(window.startsAt, window.endsAt)}</h3>
-      <span className="rounded-full bg-cream px-3 py-1 text-sm font-medium">{displayStatus(booking.status)}</span>
+      <span className="rounded-full bg-cream px-3 py-1 text-sm font-medium">{jobSteps[booking.jobStep - 1]?.label ?? displayStatus(booking.status)}</span>
     </div>
     <p className="text-sm text-muted">Reference <span className="break-all">{booking.id}</span></p>
     <ul className="grid gap-1 text-sm">
@@ -34,10 +36,12 @@ export function BookingCard({ booking, window, showContact, showPayment, childre
   </article>;
 }
 
-export function ProgressForm({ id, status }: { id: string; status: string }) {
-  if (status !== "confirmed" && status !== "in_progress") return null;
-  return <OperationForm operation="progress" label={status === "confirmed" ? "Start job" : "Complete job"}>
+export function ProgressForm({ id, status, jobStep }: { id: string; status: string; jobStep: number }) {
+  const next = jobSteps[jobStep];
+  if (!next || (status !== "confirmed" && status !== "in_progress")) return null;
+  return <OperationForm key={id + ":" + jobStep} operation="progress" label={next.label}>
     <input type="hidden" name="bookingId" value={id} />
-    <input type="hidden" name="status" value={status === "confirmed" ? "in_progress" : "completed"} />
+    <input type="hidden" name="step" value={jobStep + 1} />
+    {jobStep + 1 === pickupPhotoStep && <PickupPhoto />}
   </OperationForm>;
 }

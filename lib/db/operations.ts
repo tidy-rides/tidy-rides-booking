@@ -1,6 +1,13 @@
 import { sql } from "drizzle-orm";
-import { check, index, integer, pgEnum, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { check, customType, index, integer, pgEnum, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { appointmentWindows, bookings, users } from "./schema";
+
+const bytea = customType<{ data: Buffer }>({ dataType: () => "bytea" });
+
+export const pickupPhotos = pgTable("pickup_photos", {
+  bookingId: uuid("booking_id").primaryKey().references(() => bookings.id, { onDelete: "cascade" }),
+  jpeg: bytea("jpeg").notNull(),
+});
 
 export const shifts = pgTable("shifts", {
   id: uuid().defaultRandom().primaryKey(),
