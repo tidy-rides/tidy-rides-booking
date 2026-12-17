@@ -8,6 +8,7 @@ export async function POST(request: Request) {
   if (!secret || secret.length < 32 || !timingSafeEqual(digest(request.headers.get("authorization") ?? ""), digest("Bearer " + secret))) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
-  const [processed, reconciled] = await Promise.all([deliverNotifications(), reconcileExpiredCheckouts()]);
+  const reconciled = await reconcileExpiredCheckouts();
+  const processed = await deliverNotifications();
   return Response.json({ processed, reconciled }, { headers: { "Cache-Control": "no-store" } });
 }

@@ -9,7 +9,7 @@ import { availableStaff, staffCapacityEnabled, staffForWindow } from "./staffing
 import { pickupAndDeliveryService } from "./fulfillment";
 import { taxFor } from "./price";
 import { bookingConfig } from "./config";
-import { paymentMethods, checkout, stripePublishableKey } from "@/lib/integrations/payments";
+import { paymentMethods, checkout, directPayment, stripePublishableKey } from "@/lib/integrations/payments";
 import { queueNotification } from "@/lib/integrations/notifications";
 import { smsEnabled } from "@/lib/integrations/providers";
 
@@ -18,7 +18,7 @@ export const coverageQuery = z.object({ zip: customerZip, serviceId: uuid });
 export const bookingInput = coverageQuery.extend({
   requestId: uuid,
   paymentMethod: z.enum(["cash", "card"]).optional(),
-  checkoutMode: z.enum(["hosted", "elements"]).optional(),
+  checkoutMode: z.enum(["hosted", "elements", "intent"]).optional(),
   windowId: uuid,
   frequencyId: uuid.optional(),
   items: z.array(z.object({
@@ -84,7 +84,7 @@ export async function reserve(input: z.infer<typeof bookingInput>) {
   const config = bookingConfig();
   const method = input.paymentMethod ?? "cash";
   if (!config || !paymentMethods()[method]) throw new BookingError("That payment method is currently unavailable.", 503);
-  if (input.checkoutMode === "elements" && (method !== "card" || !stripePublishableKey())) {
+  if ((input.checkoutMode === "elements" || input.checkoutMode === "intent") && (method !== "card" || !stripePublishableKey())) {
     throw new BookingError("Card payment on this page is currently unavailable. Reload the form.", 422);
   }
   if (input.smsConsent && (!smsEnabled() || !/^\+[1-9]\d{7,14}$/.test(input.phone))) {
@@ -210,7 +210,7 @@ export async function reserve(input: z.infer<typeof bookingInput>) {
   });
 
   if (booking.paymentMethod === "cash") return { id: booking.id, status: booking.status };
-  const payment = await checkout(booking, input.checkoutMode ?? "hosted");
+  const payment = input.checkoutMode === "intent" ? await directPayment(booking) : await checkout(booking, input.checkoutMode ?? "hosted");
   const [current] = await getDb().select({ status: bookings.status }).from(bookings).where(eq(bookings.id, booking.id));
   if (!payment && current.status !== "confirmed") {
     throw new BookingError("This checkout is no longer available. Start a new booking.", 410);

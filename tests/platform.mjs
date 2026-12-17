@@ -25,6 +25,7 @@ const secret = "whsec_local_fixture";
 const workerSecret = "local-fixture-worker-key-not-used-in-production";
 const messages = [];
 const sessions = new Map();
+const intents = new Map();
 let smsAttempts = 0;
 
 const providers = createServer(async (request, response) => {
@@ -65,6 +66,24 @@ const providers = createServer(async (request, response) => {
     sessions.set(result.id, result);
   } else if (request.url?.startsWith("/v1/checkout/sessions/")) {
     result = sessions.get(request.url.split("/").pop());
+  } else if (request.url === "/v1/payment_intents" && request.method === "POST") {
+    const bookingId = form.get("metadata[bookingId]");
+    assert.equal(form.get("metadata[paymentFlow]"), "direct");
+    assert.equal(form.get("allowed_payment_method_types[0]"), "card");
+    result = [...intents.values()].find((intent) => intent.metadata.bookingId === bookingId) ?? {
+      id: "pi_" + randomUUID().replaceAll("-", ""), object: "payment_intent", status: "requires_payment_method",
+      amount: Number(form.get("amount")), amount_received: 0, currency: form.get("currency"),
+      metadata: { bookingId, paymentFlow: "direct" }, client_secret: "pi_fixture_secret_" + randomUUID(),
+    };
+    intents.set(result.id, result);
+  } else if (request.url?.startsWith("/v1/payment_intents?")) {
+    result = { object: "list", data: [...intents.values()], has_more: false };
+  } else if (request.url?.startsWith("/v1/payment_intents/")) {
+    const [, , , id, action] = request.url.split("/");
+    result = intents.get(id);
+    if (result && action === "cancel") {
+      result.status = "canceled";
+    }
   } else if (request.url === "/v1/refunds") {
     result = { id: "re_fixture", object: "refund", status: "succeeded", amount: Number(form.get("amount")) };
   }
@@ -179,11 +198,48 @@ try {
   const executablePath = process.env.BROWSER_EXECUTABLE ||
     ["C:/Program Files/Google/Chrome/Application/chrome.exe", "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"].find(existsSync);
   browser = await chromium.launch(executablePath ? { executablePath } : {});
+  const stripeFixture = async (page) => page.route("https://js.stripe.com/**", (route) => route.fulfill({
+    contentType: "application/javascript",
+    body: `window.Stripe = function () {
+      return {
+        createToken() {}, createPaymentMethod() {}, confirmCardPayment() {},
+        elements(options) {
+          return {
+            amount: options.amount,
+            update(next) { this.amount = next.amount; },
+            submit: async () => ({}),
+            create() {
+              const callbacks = {};
+              let field;
+              return {
+                on(name, fn) { callbacks[name] = fn; if (name === "ready") setTimeout(fn, 0); },
+                off(name) { delete callbacks[name]; },
+                mount(container) {
+                  field = document.createElement("input");
+                  field.setAttribute("aria-label", "Fixture card number");
+                  field.addEventListener("input", () => callbacks.change?.({ complete: !!field.value }));
+                  container.appendChild(field);
+                },
+                update() {}, destroy() { field?.remove(); }
+              };
+            }
+          };
+        },
+        async confirmPayment(options) {
+          if (options.elements.amount !== 7575 || !options.clientSecret.startsWith("pi_fixture_secret_")) {
+            return { error: { message: "Wrong payment amount or intent" } };
+          }
+          return { paymentIntent: { status: "succeeded" } };
+        }
+      };
+    };`,
+  }));
   const mobile = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true });
+  await stripeFixture(mobile);
   await mobile.goto(base + "/book");
   assert.ok(await mobile.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await mobile.getByLabel("New credit card").check();
-  await mobile.getByRole("button", { name: "Continue to payment" }).waitFor();
+  await mobile.getByLabel("Fixture card number").waitFor();
   await mobile.getByLabel("Cash on Pickup").check();
   await mobile.getByLabel("ZIP code").fill("92626");
   assert.equal(await mobile.getByText("Extras for your items").count(), 0);
@@ -219,11 +275,9 @@ try {
   await termsLink.click();
   await mobile.getByRole("dialog", { name: "Booking terms" }).waitFor();
   await mobile.getByRole("button", { name: "Close", exact: true }).click();
-  await mobile.getByRole("button", { name: "Save Booking" }).click();
-  await mobile.getByRole("alert").getByText("Open and accept the booking terms", { exact: false }).waitFor();
-  await termsLink.click();
-  await mobile.getByRole("button", { name: "Accept booking terms" }).click();
-  await mobile.getByRole("dialog").waitFor({ state: "hidden" });
+  assert.equal(await mobile.getByRole("button", { name: "Save Booking" }).isEnabled(), false);
+  assert.equal(await mobile.getByRole("checkbox", { name: /I accept the booking terms/ }).isChecked(), false);
+  await mobile.getByRole("checkbox", { name: /I accept the booking terms/ }).check();
   assert.equal(mobile.url(), base + "/book");
   await mobile.getByRole("button", { name: "Save Booking" }).click();
   await mobile.getByRole("heading", { name: "Your booking is confirmed" }).waitFor();
@@ -242,7 +296,11 @@ try {
   await embeddedPage.getByText("Complete payment securely through Stripe Checkout in a new tab.").waitFor();
   await embeddedPage.close();
   const inlinePage = await browser.newPage();
+  await stripeFixture(inlinePage);
   await inlinePage.goto(base + "/book");
+  // The card field is mounted before any booking details are entered or saved.
+  await inlinePage.getByLabel("Fixture card number").waitFor();
+  await inlinePage.getByLabel("Fixture card number").fill("fixture");
   await inlinePage.getByLabel("ZIP code").fill("92626");
   await inlinePage.getByRole("button", { name: "Add one Stroller" }).click();
   await inlinePage.getByRole("button", { name: "Check availability" }).click();
@@ -258,20 +316,24 @@ try {
   await inlinePage.getByLabel("New credit card").check();
   await inlinePage.getByRole("link", { name: "Booking terms" }).click();
   await inlinePage.getByRole("button", { name: "Accept booking terms" }).click();
-  await inlinePage.route("https://js.stripe.com/**", (route) => route.abort());
+  let inlineRequests = 0;
   await inlinePage.route("**/api/bookings", async (route) => {
-    assert.equal(route.request().postDataJSON().checkoutMode, "elements");
+    const data = route.request().postDataJSON();
+    assert.equal(data.checkoutMode, "intent");
+    assert.equal(data.termsAccepted, true);
+    assert.equal(data.expectedTotal, 7575);
+    inlineRequests++;
     await route.fulfill({ status: 201, json: {
-      id: randomUUID(), status: "awaiting_payment", checkoutClientSecret: "cs_test_fixture_secret_browser",
+      id: randomUUID(), status: "awaiting_payment", paymentIntentClientSecret: "pi_fixture_secret_browser",
     } });
   });
-  await inlinePage.getByRole("button", { name: "Continue to payment" }).click();
-  await inlinePage.getByText("Your appointment is temporarily reserved.", { exact: false }).waitFor();
+  await inlinePage.getByRole("button", { name: "Book and pay $75.75" }).click();
+  await inlinePage.getByText("Payment submitted", { exact: true }).waitFor();
   assert.equal(await inlinePage.getByLabel("First name").isDisabled(), true);
   assert.equal(inlinePage.url(), base + "/book");
-  await inlinePage.getByRole("button", { name: "Retry secure payment" }).waitFor();
+  assert.ok(inlineRequests >= 1);
   await inlinePage.close();
-  console.log("Passed mobile booking, pricing, iframe fallback, and inline payment error recovery checks");
+  console.log("Passed mobile booking, terms checkbox/modal, iframe fallback, and pre-opened inline payment checks");
 
   const customer = await signIn(email);
   const operator = await signIn(adminEmail);
@@ -510,13 +572,36 @@ try {
   assert.equal((await webhook("checkout.session.completed", inlineComplete)).status, 200);
   assert.equal((await webhook("checkout.session.completed", inlineComplete)).status, 200);
   assert.equal((await list(customer.context)).find((entry) => entry.id === inlineHeld.id).paymentStatus, "paid");
-  console.log("Passed hosted and inline card checkout, retries, capacity race, signed webhooks, expiration, and refund checks");
+  const direct = { ...card, requestId: randomUUID(), checkoutMode: "intent" };
+  const directHeld = await details(await book(direct), 201);
+  assert.equal(directHeld.status, "awaiting_payment");
+  assert.match(directHeld.paymentIntentClientSecret, /^pi_fixture_secret_/);
+  assert.deepEqual(await details(await book(direct), 201), directHeld);
+  await details(await book({ ...direct, checkoutMode: "hosted" }), 409);
+  const intent = [...intents.values()].find((item) => item.metadata.bookingId === directHeld.id);
+  assert.equal([...intents.values()].filter((item) => item.metadata.bookingId === directHeld.id).length, 1);
+  assert.equal((await webhook("payment_intent.succeeded", { ...intent, status: "succeeded", amount_received: intent.amount - 1 })).status, 200);
+  assert.equal((await list(customer.context)).find((entry) => entry.id === directHeld.id).paymentStatus, "pending");
+  intent.status = "succeeded";
+  intent.amount_received = intent.amount;
+  assert.equal((await webhook("payment_intent.succeeded", intent, false)).status, 400);
+  assert.equal((await webhook("payment_intent.succeeded", intent)).status, 200);
+  assert.equal((await webhook("payment_intent.succeeded", intent)).status, 200);
+  assert.equal((await list(customer.context)).find((entry) => entry.id === directHeld.id).paymentStatus, "paid");
+  await operate(operator.context, { action: "cancel", bookingId: directHeld.id, reason: "Fixture completed" });
+  await operate(operator.context, { action: "refund", bookingId: directHeld.id });
+  const expiredDirect = await details(await book({ ...direct, requestId: randomUUID() }), 201);
+  const expiredIntent = [...intents.values()].find((item) => item.metadata.bookingId === expiredDirect.id);
+  await database.query("update bookings set checkout_expires_at = now() - interval '1 minute' where id=$1", [expiredDirect.id]);
+  console.log("Passed hosted, legacy inline and deferred card checkout, retries, capacity race, signed webhooks and refund checks");
 
   const worker = (authorized) => fetch(base + "/api/internal/notifications", {
     method: "POST", headers: { Authorization: "Bearer " + (authorized ? workerSecret : "wrong") },
   });
   assert.equal((await worker(false)).status, 401);
   for (let i = 0; i < 3; i++) assert.equal((await worker(true)).status, 200);
+  assert.equal(expiredIntent.status, "canceled");
+  assert.equal((await list(customer.context)).find((entry) => entry.id === expiredDirect.id).paymentStatus, "expired");
   const { rows: [retried] } = await database.query(
     "select id from notifications where channel = 'sms' and attempts = 1 and delivered_at is null and failed_at is null and lease_until is null and event <> 'repeat_reminder' limit 1",
   );
@@ -631,6 +716,27 @@ try {
   }
   await details(await book({ ...card, requestId: randomUUID(), paymentMethod: "cash", windowId: priorityWindow.id }), 409);
   console.log("Passed employee calendar, availability ownership and job protection, priority assignment and payout reports.");
+  const stopForCardOnly = new Promise((resolve) => app.once("exit", resolve));
+  app.kill();
+  await stopForCardOnly;
+  app = spawn(process.execPath, ["--import", new URL("./fixtures/providers.mjs", import.meta.url).href,
+    "node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", String(appPort)], {
+    env: { ...env, BOOKING_ALLOW_CASH: "false" }, stdio: "inherit",
+  });
+  ready = false;
+  for (let attempt = 0; attempt < 60 && !ready; attempt++) {
+    try { ready = (await fetch(base + "/book")).ok; } catch { await wait(200); }
+  }
+  assert.ok(ready);
+  const cardOnly = await browser.newPage();
+  await stripeFixture(cardOnly);
+  await cardOnly.goto(base + "/book");
+  await cardOnly.getByLabel("Fixture card number").waitFor();
+  assert.equal(await cardOnly.getByText("Cash on Pickup", { exact: true }).count(), 0);
+  assert.equal(await cardOnly.getByRole("button", { name: "Continue to payment" }).count(), 0);
+  await details(await book({ ...card, requestId: randomUUID(), paymentMethod: "cash" }), 503);
+  await cardOnly.close();
+  console.log("Passed card-only booking configuration and rejection of cash API requests.");
 } finally {
   await browser?.close();
   if (app) {

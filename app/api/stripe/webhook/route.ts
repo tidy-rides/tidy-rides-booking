@@ -1,5 +1,5 @@
 import type Stripe from "stripe";
-import { reconcileCheckout, reconcileRefund, stripeClient } from "@/lib/integrations/payments";
+import { reconcileCheckout, reconcileDirectPayment, reconcileRefund, stripeClient } from "@/lib/integrations/payments";
 
 export async function POST(request: Request) {
   const signature = request.headers.get("stripe-signature");
@@ -15,6 +15,10 @@ export async function POST(request: Request) {
     case "checkout.session.completed":
     case "checkout.session.expired":
       await reconcileCheckout(event.data.object);
+      break;
+    case "payment_intent.succeeded":
+    case "payment_intent.canceled":
+      await reconcileDirectPayment(event.data.object);
       break;
     case "charge.refunded":
       await reconcileRefund(event.data.object);
