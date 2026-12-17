@@ -1,12 +1,13 @@
 "use client";
 
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { catalog as catalogTable } from "@/lib/db/schema";
 import { taxFor } from "@/lib/booking/price";
 import { BookingTermsDialog } from "./booking-terms-dialog";
 import { BookingCalendar } from "./booking-calendar";
 import { BookingIcon } from "./booking-icons";
 import { Button } from "./ui/button";
+import { StripeCardPayment } from "./stripe-card-payment";
 
 type Catalog = readonly (typeof catalogTable.$inferSelect)[];
 type Window = { id: string; startsAt: string; endsAt: string };
@@ -26,11 +27,12 @@ const questions = [
   ["Can I reschedule my booking online?", "You can request a change before your appointment starts. A new time is subject to availability."],
 ];
 
-export function BookingForm({ catalog, extraAssignments, config, methods, smsAvailable }: {
+export function BookingForm({ catalog, extraAssignments, config, methods, smsAvailable, stripeKey }: {
   catalog: Catalog;
   extraAssignments: { itemId: string; extraId: string }[];
   methods: { cash: boolean; card: boolean };
   smsAvailable: boolean;
+  stripeKey?: string;
   config: { currency: string; scale: number; timeZone: string; termsUrl: string; useTermsDialog: boolean; taxBasisPoints: number };
 }) {
   const service = catalog.find((row) => row.kind === "service")!;
@@ -51,6 +53,10 @@ export function BookingForm({ catalog, extraAssignments, config, methods, smsAva
   const [reference, setReference] = useState<string>();
   const [paymentMethod, setPaymentMethod] = useState<"cash" | "card">(methods.cash ? "cash" : "card");
   const [checkoutUrl, setCheckoutUrl] = useState<string>();
+  const [checkoutClientSecret, setCheckoutClientSecret] = useState<string>();
+  const [paymentSubmitted, setPaymentSubmitted] = useState(false);
+  const submittingRef = useRef(false);
+  const inlinePayment = paymentMethod === "card" && Boolean(stripeKey);
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -109,7 +115,7 @@ export function BookingForm({ catalog, extraAssignments, config, methods, smsAva
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selectedWindow || submitting || !items.length) return;
+    if (!selectedWindow || submittingRef.current || checkoutClientSecret || !items.length) return;
     const fields = new FormData(event.currentTarget);
     if (!fields.has("terms")) {
       setError("Open and accept the booking terms before submitting.");
@@ -118,13 +124,14 @@ export function BookingForm({ catalog, extraAssignments, config, methods, smsAva
     const id = requestId ?? crypto.randomUUID();
     setRequestId(id);
     setError("");
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       const response = await fetch("/api/bookings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          requestId: id, paymentMethod, zip, serviceId, windowId, expectedTotal: total,
+          requestId: id, paymentMethod, checkoutMode: inlinePayment ? "elements" : undefined, zip, serviceId, windowId, expectedTotal: total,
           items: items.map(({ id, quantity, unitExtras }) => ({ id, quantity, unitExtras })),
           name: [fields.get("firstName"), fields.get("lastName")].map((value) => String(value ?? "").trim()).filter(Boolean).join(" "),
           email: fields.get("email"), phone: fields.get("phone"), address: fields.get("address"),
@@ -140,9 +147,11 @@ export function BookingForm({ catalog, extraAssignments, config, methods, smsAva
       }
       setReference(result.id);
       setCheckoutUrl(result.checkoutUrl ?? undefined);
+      setCheckoutClientSecret(result.checkoutClientSecret ?? undefined);
     } catch (error) {
       setError(error instanceof Error ? error.message : "Unable to complete your booking.");
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   }
@@ -155,7 +164,7 @@ export function BookingForm({ catalog, extraAssignments, config, methods, smsAva
     </a>
   </section>;
 
-  if (reference) return <section className="rounded-xl border border-edge bg-white p-6" role="status">
+  if (reference && !checkoutClientSecret) return <section className="rounded-xl border border-edge bg-white p-6" role="status">
     <h2 className="text-xl font-semibold">Your booking is confirmed</h2>
     <p className="mt-2">{selectedWindow && labelWindow(selectedWindow)}</p>
     <p>Booking reference <strong className="break-all">{reference}</strong></p>
@@ -173,6 +182,7 @@ export function BookingForm({ catalog, extraAssignments, config, methods, smsAva
 
   return <form onSubmit={submit} className="booking-columns">
     <div className="booking-card booking-main-card">
+      <fieldset className="booking-locked-details" disabled={submitting || Boolean(checkoutClientSecret)}>
       <Section title="Service area">
         <p>Enter your ZIP code to confirm we service your area and see your pricing.</p>
         <div className="booking-zip">
@@ -270,7 +280,20 @@ export function BookingForm({ catalog, extraAssignments, config, methods, smsAva
           <textarea name="notes" placeholder="e.g. Gate code, leave at front door" maxLength={2000} className="booking-input booking-notes" />
         </label>
       </Section>
+      </fieldset>
       <Section title="Payment information">
+        {checkoutClientSecret && stripeKey ? <>
+          {paymentSubmitted ? <div role="status">
+            <h3 className="font-semibold">Payment submitted</h3>
+            <p>Your booking is confirmed once Stripe verifies the payment.</p>
+            <p>Booking reference <strong className="break-all">{reference}</strong></p>
+          </div> : <>
+            <p>Your appointment is temporarily reserved. Complete your payment securely below.</p>
+            <StripeCardPayment stripeKey={stripeKey} clientSecret={checkoutClientSecret} amount={formatPrice(total)}
+              onSubmitted={() => setPaymentSubmitted(true)} />
+          </>}
+        </> : <>
+        <fieldset className="booking-locked-details" disabled={submitting}>
         <div className="booking-payment">
           {methods.card && <label className="booking-check"><input type="radio" name="payment" checked={paymentMethod === "card"}
             onChange={() => setPaymentMethod("card")} /> New credit card</label>}
@@ -281,11 +304,14 @@ export function BookingForm({ catalog, extraAssignments, config, methods, smsAva
           onAccept={() => { setAcceptedTerms(true); setError(""); }} /> : <label className="booking-check">
           <input type="checkbox" name="terms" required /><span>I accept the <a className="underline" href={config.termsUrl} target="_blank" rel="noreferrer">booking terms</a>.</span>
         </label>}
-        <p>{paymentMethod === "cash" ? "Pay in cash when we pick up your items." : "Complete payment securely through Stripe Checkout."}</p>
+        </fieldset>
+        <p>{paymentMethod === "cash" ? "Pay in cash when we pick up your items." : inlinePayment
+          ? "Enter your card details securely after reserving your appointment." : "Complete payment securely through Stripe Checkout in a new tab."}</p>
         <Button type="submit" className="booking-submit" disabled={!selectedWindow || !items.length || submitting}>
-          {submitting ? "Booking…" : "Save Booking"}
+          {submitting ? "Booking…" : inlinePayment ? "Continue to payment" : "Save Booking"}
         </Button>
         {error && <p role="alert" className="booking-error">{error}</p>}
+        </>}
       </Section>
     </div>
     <aside className="booking-sidebar">

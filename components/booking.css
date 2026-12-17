@@ -39,7 +39,9 @@
 .booking-unavailable { max-width: 560px; padding: 28px 32px; }
 .booking-main-card { flex: 999 1 560px; border-radius: 18px; }
 .booking-section { display: grid; gap: 14px; padding: 28px 32px; min-width: 0; }
-.booking-section + .booking-section { border-top: 1px solid var(--color-edge); }
+.booking-locked-details { min-width: 0; margin: 0; padding: 0; border: 0; }
+.booking-section > .booking-locked-details { display: grid; gap: 14px; }
+.booking-locked-details + .booking-section, .booking-section + .booking-section { border-top: 1px solid var(--color-edge); }
 .booking-section h2 { font: 600 23px/1.25 var(--booking-serif); letter-spacing: -.01em; }
 .booking-section p, .booking-how p, .booking-faq p { color: var(--color-muted); }
 .booking-section label, .booking-date > span, .booking-date-times > p { display: grid; gap: 6px; font-size: 13px; font-weight: 600; }

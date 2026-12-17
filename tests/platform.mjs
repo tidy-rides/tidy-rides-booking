@@ -44,13 +44,23 @@ const providers = createServer(async (request, response) => {
     result = { sid: randomUUID() };
   } else if (request.url === "/v1/checkout/sessions" && request.method === "POST") {
     const bookingId = form.get("client_reference_id");
+    const inline = form.get("ui_mode") === "elements";
+    assert.equal(form.get("allowed_payment_method_types[0]"), "card");
+    assert.equal(form.get(inline ? "return_url" : "success_url"), base + "/payment-return?result=complete");
+    assert.equal(form.get(inline ? "success_url" : "return_url"), null);
+    if (inline) {
+      assert.equal(form.get("cancel_url"), null);
+      assert.equal(form.get("adaptive_pricing[enabled]"), "false");
+    }
     const existing = [...sessions.values()].find((item) => item.client_reference_id === bookingId);
     result = existing ?? {
       id: "cs_test_" + randomUUID().replaceAll("-", ""), object: "checkout.session", status: "open", payment_status: "unpaid",
       client_reference_id: bookingId, metadata: { bookingId: form.get("metadata[bookingId]") },
       amount_total: Number(form.get("line_items[0][price_data][unit_amount]")),
       currency: form.get("line_items[0][price_data][currency]"),
-      url: "https://checkout.stripe.com/c/pay/test_fixture",
+      ui_mode: inline ? "elements" : "hosted_page",
+      url: inline ? null : "https://checkout.stripe.com/c/pay/test_fixture",
+      client_secret: inline ? "cs_test_fixture_secret_" + randomUUID() : null,
     };
     sessions.set(result.id, result);
   } else if (request.url?.startsWith("/v1/checkout/sessions/")) {
@@ -142,7 +152,7 @@ try {
     ADMIN_PASSWORD_EMAIL: "", ADMIN_PASSWORD_HASH: "",
     BOOKING_CURRENCY: "USD", BOOKING_TIME_ZONE: "America/Los_Angeles", BOOKING_TERMS_URL: "", BOOKING_TAX_BASIS_POINTS: "100",
     BOOKING_STAFF_CAPACITY: "false", BOOKING_ALLOW_ALL_US_ZIPS: "true", BOOKING_ALLOW_CASH: "true", BOOKING_ALLOW_CARD: "true", STRIPE_SECRET_KEY: "sk_test_fixture",
-    STRIPE_WEBHOOK_SECRET: secret, RESEND_API_KEY: "local_resend_key", EMAIL_FROM: "Tidy Rides <sender@example.test>",
+    STRIPE_WEBHOOK_SECRET: secret, STRIPE_PUBLISHABLE_KEY: "pk_test_fixture", RESEND_API_KEY: "local_resend_key", EMAIL_FROM: "Tidy Rides <sender@example.test>",
     TWILIO_ACCOUNT_SID: "ACfixture", TWILIO_API_KEY: "SKfixture", TWILIO_API_SECRET: "fixture",
     TWILIO_MESSAGING_SERVICE_SID: "MGfixture", NOTIFICATION_WORKER_SECRET: workerSecret,
     TIDY_TEST_PROVIDER_ORIGIN: "http://127.0.0.1:" + fixturePort,
@@ -161,7 +171,10 @@ try {
   const embed = await fetch(base + "/embed/book");
   assert.equal(embed.headers.get("content-security-policy"), "frame-ancestors " + allowedParent);
   assert.equal((await fetch(base + "/book")).headers.get("content-security-policy"), "frame-ancestors 'none'");
-  assert.match(await embed.text(), /Select your items/);
+  const embedHtml = await embed.text();
+  assert.match(embedHtml, /Select your items/);
+  assert.doesNotMatch(embedHtml, /pk_test_fixture/);
+  assert.match(await (await fetch(base + "/book")).text(), /pk_test_fixture/);
 
   const executablePath = process.env.BROWSER_EXECUTABLE ||
     ["C:/Program Files/Google/Chrome/Application/chrome.exe", "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"].find(existsSync);
@@ -169,6 +182,9 @@ try {
   const mobile = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true });
   await mobile.goto(base + "/book");
   assert.ok(await mobile.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await mobile.getByLabel("New credit card").check();
+  await mobile.getByRole("button", { name: "Continue to payment" }).waitFor();
+  await mobile.getByLabel("Cash on Pickup").check();
   await mobile.getByLabel("ZIP code").fill("92626");
   assert.equal(await mobile.getByText("Extras for your items").count(), 0);
   const addStroller = mobile.getByRole("button", { name: "Add one Stroller" });
@@ -219,7 +235,43 @@ try {
   assert.equal(cash.terms_url, termsUrl);
   assert.deepEqual(cash.additional_contact, { apartment: "4B", secondaryEmail: "backup@example.test" });
   await mobile.close();
-  console.log("Passed mobile booking, pricing, and embed smoke checks");
+  const embeddedPage = await browser.newPage();
+  await embeddedPage.goto(base + "/embed/book");
+  await embeddedPage.getByLabel("New credit card").check();
+  await embeddedPage.getByRole("button", { name: "Save Booking" }).waitFor();
+  await embeddedPage.getByText("Complete payment securely through Stripe Checkout in a new tab.").waitFor();
+  await embeddedPage.close();
+  const inlinePage = await browser.newPage();
+  await inlinePage.goto(base + "/book");
+  await inlinePage.getByLabel("ZIP code").fill("92626");
+  await inlinePage.getByRole("button", { name: "Add one Stroller" }).click();
+  await inlinePage.getByRole("button", { name: "Check availability" }).click();
+  await inlinePage.getByText("Choose an available appointment below.").waitFor();
+  await inlinePage.getByRole("button", { name: /Select date/ }).click();
+  await inlinePage.getByRole("group", { name: "Choose a date" }).locator("button[aria-pressed]:enabled").first().click();
+  await inlinePage.getByRole("group", { name: "Appointment window" }).getByRole("button").first().click();
+  await inlinePage.getByLabel("First name").fill("Fixture");
+  await inlinePage.getByLabel("Last name").fill("Customer");
+  await inlinePage.getByLabel("Email address", { exact: true }).fill(email);
+  await inlinePage.getByLabel("Phone no", { exact: true }).fill("+15550000000");
+  await inlinePage.getByLabel("Pickup and delivery address").fill("100 Fixture Street");
+  await inlinePage.getByLabel("New credit card").check();
+  await inlinePage.getByRole("link", { name: "Booking terms" }).click();
+  await inlinePage.getByRole("button", { name: "Accept booking terms" }).click();
+  await inlinePage.route("https://js.stripe.com/**", (route) => route.abort());
+  await inlinePage.route("**/api/bookings", async (route) => {
+    assert.equal(route.request().postDataJSON().checkoutMode, "elements");
+    await route.fulfill({ status: 201, json: {
+      id: randomUUID(), status: "awaiting_payment", checkoutClientSecret: "cs_test_fixture_secret_browser",
+    } });
+  });
+  await inlinePage.getByRole("button", { name: "Continue to payment" }).click();
+  await inlinePage.getByText("Your appointment is temporarily reserved.", { exact: false }).waitFor();
+  assert.equal(await inlinePage.getByLabel("First name").isDisabled(), true);
+  assert.equal(inlinePage.url(), base + "/book");
+  await inlinePage.getByRole("button", { name: "Retry secure payment" }).waitFor();
+  await inlinePage.close();
+  console.log("Passed mobile booking, pricing, iframe fallback, and inline payment error recovery checks");
 
   const customer = await signIn(email);
   const operator = await signIn(adminEmail);
@@ -440,7 +492,25 @@ try {
   const abandonedSession = [...sessions.values()].find((session) => session.client_reference_id === abandoned.id);
   assert.equal((await webhook("checkout.session.expired", settle(abandonedSession, "expired"))).status, 200);
   assert.equal((await list(customer.context)).find((entry) => entry.id === abandoned.id).paymentStatus, "expired");
-  console.log("Passed card checkout, capacity race, signed webhooks, expiration, and refund checks");
+  const inline = { ...card, requestId: randomUUID(), windowId: windows[3], checkoutMode: "elements" };
+  await details(await book({ ...inline, checkoutMode: "invalid" }), 400);
+  await details(await book({ ...inline, paymentMethod: "cash" }), 422);
+  const inlineResponse = await book(inline);
+  assert.equal(inlineResponse.headers.get("cache-control"), "no-store");
+  const inlineHeld = await details(inlineResponse, 201);
+  assert.equal(inlineHeld.status, "awaiting_payment");
+  assert.match(inlineHeld.checkoutClientSecret, /^cs_test_fixture_secret_/);
+  assert.equal(inlineHeld.checkoutUrl, undefined);
+  const inlineSession = [...sessions.values()].find((session) => session.client_reference_id === inlineHeld.id);
+  assert.equal(inlineSession.ui_mode, "elements");
+  assert.deepEqual(await details(await book(inline), 201), inlineHeld);
+  await details(await book({ ...inline, checkoutMode: "hosted" }), 409);
+  assert.equal([...sessions.values()].filter((session) => session.client_reference_id === inlineHeld.id).length, 1);
+  const inlineComplete = settle(inlineSession, "complete");
+  assert.equal((await webhook("checkout.session.completed", inlineComplete)).status, 200);
+  assert.equal((await webhook("checkout.session.completed", inlineComplete)).status, 200);
+  assert.equal((await list(customer.context)).find((entry) => entry.id === inlineHeld.id).paymentStatus, "paid");
+  console.log("Passed hosted and inline card checkout, retries, capacity race, signed webhooks, expiration, and refund checks");
 
   const worker = (authorized) => fetch(base + "/api/internal/notifications", {
     method: "POST", headers: { Authorization: "Bearer " + (authorized ? workerSecret : "wrong") },

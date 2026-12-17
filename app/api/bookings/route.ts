@@ -7,7 +7,7 @@ export async function POST(request: Request) {
   const input = bookingInput.safeParse(await request.json().catch(() => null));
   if (!input.success) return Response.json({ error: "Check your selection and customer details." }, { status: 400 });
   try {
-    return Response.json(await reserve(input.data), { status: 201 });
+    return Response.json(await reserve(input.data), { status: 201, headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     if (error instanceof BookingError) return Response.json({ error: error.message }, { status: error.status });
     return Response.json({ error: "Booking is temporarily unavailable. Try again." }, { status: 503 });

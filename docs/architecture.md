@@ -1,6 +1,6 @@
 # Architecture
 
-The Next.js App Router serves booking, iframe and portal pages. Standalone and iframe routes share a booking UI and API. CSP allows only explicitly configured parents to embed the iframe. Stripe Checkout opens in a new tab. The application never handles payment card details.
+The Next.js App Router serves booking, iframe and portal pages. Standalone and iframe routes share a booking UI and API. CSP allows only explicitly configured parents to embed the iframe. The standalone form uses Stripe Payment Element with a Checkout Session (when a matching publishable key is configured); the iframe and standalone deployments without a matching key use hosted Checkout in a new tab. The server computes all charges and returns only the session client secret or hosted URL for the matching booking request. The application never handles payment card details.
 
 PostgreSQL is the source of truth. Drizzle tracks schema migrations. Public booking locks the selected window, rechecks capacity and server pricing, snapshots accepted line items and commits the booking. Request IDs prevent duplicate bookings after a lost response. Administrative changes and job assignment are serialized to prevent schedule overlap. Rescheduling locks and revalidates the destination window. All persisted appointment instants are UTC and the admin scheduling UI interprets local input in the configured business time zone.
 

@@ -14,18 +14,33 @@ export function paymentMethods() {
   };
 }
 
+// Read on the server at runtime; only validated publishable keys reach the browser.
+export function stripePublishableKey() {
+  const key = process.env.STRIPE_PUBLISHABLE_KEY || process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY;
+  const mode = /^(?:sk|rk)_(test|live)_/.exec(process.env.STRIPE_SECRET_KEY ?? "")?.[1];
+  return mode && key?.startsWith("pk_" + mode + "_") ? key : undefined;
+}
+
+function checkoutResponse(session: Stripe.Checkout.Session) {
+  if (session.status !== "open") return null;
+  if (session.ui_mode === "elements") {
+    return session.client_secret ? { checkoutClientSecret: session.client_secret } : null;
+  }
+  return session.url ? { checkoutUrl: session.url } : null;
+}
+
 export function stripeClient() {
   if (!process.env.STRIPE_SECRET_KEY) throw new Error("Stripe is unconfigured");
   return new Stripe(process.env.STRIPE_SECRET_KEY, { timeout: 8000, maxNetworkRetries: 1 });
 }
 
-export async function checkout(booking: typeof bookings.$inferSelect) {
+export async function checkout(booking: typeof bookings.$inferSelect, checkoutMode: "hosted" | "elements") {
   if (booking.status !== "awaiting_payment" || !booking.checkoutExpiresAt) return null;
   const stripe = stripeClient();
   if (booking.stripeSessionId) {
     const session = await stripe.checkout.sessions.retrieve(booking.stripeSessionId);
     await reconcileCheckout(session);
-    return session.status === "open" ? session.url : null;
+    return checkoutResponse(session);
   }
   const origin = appOrigin();
   if (!origin || booking.checkoutExpiresAt.getTime() < Date.now() + 31 * 60_000) return null;
@@ -36,8 +51,14 @@ export async function checkout(booking: typeof bookings.$inferSelect) {
     metadata: { bookingId: booking.id },
     customer_email: booking.email,
     expires_at: Math.floor(booking.checkoutExpiresAt.getTime() / 1000),
-    success_url: origin + "/payment-return?result=complete",
-    cancel_url: origin + "/payment-return?result=cancel",
+    ...(checkoutMode === "elements" ? {
+      ui_mode: "elements" as const,
+      return_url: origin + "/payment-return?result=complete",
+      adaptive_pricing: { enabled: false },
+    } : {
+      success_url: origin + "/payment-return?result=complete",
+      cancel_url: origin + "/payment-return?result=cancel",
+    }),
     line_items: [{
       price_data: { currency: booking.currency.toLowerCase(), product_data: { name: "Tidy Rides cleaning" }, unit_amount: booking.total },
       quantity: 1,
@@ -45,7 +66,7 @@ export async function checkout(booking: typeof bookings.$inferSelect) {
   }, { idempotencyKey: "checkout/" + booking.id });
   await getDb().update(bookings).set({ stripeSessionId: session.id }).where(eq(bookings.id, booking.id));
   await reconcileCheckout(session);
-  return session.status === "open" ? session.url : null;
+  return checkoutResponse(session);
 }
 
 export async function reconcileCheckout(session: Stripe.Checkout.Session) {
