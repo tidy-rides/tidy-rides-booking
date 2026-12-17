@@ -38,20 +38,25 @@ type BookingFormProps = {
 };
 
 export function BookingForm(props: BookingFormProps) {
+  // Elements needs a valid provisional amount before the customer chooses any items.
+  // Use a real minimum catalog quote; the server still calculates the eventual charge.
+  const servicePrice = props.catalog.find((row) => row.kind === "service")?.price ?? 0;
+  const minimumSubtotal = servicePrice + Math.min(...props.catalog.filter((row) => row.kind === "item").map((row) => row.price));
+  const initialAmount = Math.max(props.config.scale, minimumSubtotal + taxFor(minimumSubtotal, props.config.taxBasisPoints));
   const stripe = useMemo(() => props.stripeKey ? loadStripe(props.stripeKey).catch(() => null) : null, [props.stripeKey]);
   const options = useMemo(() => ({
-    mode: "payment" as const, amount: 1, currency: props.config.currency.toLowerCase(), allowedPaymentMethodTypes: ["card"],
-  }), [props.config.currency]);
+    mode: "payment" as const, amount: initialAmount, currency: props.config.currency.toLowerCase(), allowedPaymentMethodTypes: ["card"],
+  }), [props.config.currency, initialAmount]);
   const [stripeLoadFailed, setStripeLoadFailed] = useState(false);
   useEffect(() => {
     let mounted = true;
     if (stripe) stripe.then((instance) => { if (mounted) setStripeLoadFailed(!instance); });
     return () => { mounted = false; };
   }, [stripe]);
-  return <Elements stripe={stripe} options={options}><BookingFields {...props} stripeLoadFailed={stripeLoadFailed} /></Elements>;
+  return <Elements stripe={stripe} options={options}><BookingFields {...props} stripeLoadFailed={stripeLoadFailed} initialAmount={initialAmount} /></Elements>;
 }
 
-function BookingFields({ catalog, extraAssignments, config, methods, smsAvailable, stripeKey, stripeLoadFailed }: BookingFormProps & { stripeLoadFailed: boolean }) {
+function BookingFields({ catalog, extraAssignments, config, methods, smsAvailable, stripeKey, stripeLoadFailed, initialAmount }: BookingFormProps & { stripeLoadFailed: boolean; initialAmount: number }) {
   const stripe = useStripe();
   const elements = useElements();
   const service = catalog.find((row) => row.kind === "service")!;
@@ -75,6 +80,8 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
   const [paymentIntentSecret, setPaymentIntentSecret] = useState<string>();
   const [cardComplete, setCardComplete] = useState(false);
   const [cardReady, setCardReady] = useState(false);
+  const [cardLoadError, setCardLoadError] = useState(false);
+  const lastElementsAmount = useRef(initialAmount);
   const requestBody = useRef<string | undefined>(undefined);
   const [paymentSubmitted, setPaymentSubmitted] = useState(false);
   const submittingRef = useRef(false);
@@ -98,9 +105,13 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
     + attachedExtras.reduce((sum, { extra }) => sum + extra.price, 0);
   const tax = taxFor(subtotal, config.taxBasisPoints);
   const total = subtotal + tax;
+  const elementsAmount = items.length && total > 0 ? total : initialAmount;
   useEffect(() => {
-    if (elements) elements.update({ amount: Math.max(1, total) });
-  }, [elements, total]);
+    if (elements && elementsAmount !== lastElementsAmount.current) {
+      elements.update({ amount: elementsAmount });
+      lastElementsAmount.current = elementsAmount;
+    }
+  }, [elements, elementsAmount]);
   const money = new Intl.NumberFormat("en", { style: "currency", currency: config.currency });
   const formatPrice = (value: number) => money.format(value / config.scale);
   const date = new Intl.DateTimeFormat("en", {
@@ -347,9 +358,10 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
           </div>
         </fieldset>}
         {inlinePayment && <>
-          {stripeLoadFailed ? <p role="alert" className="booking-error">Secure card fields could not load. Check your connection and reload.</p> : !cardReady && <p role="status">Loading secure card fields…</p>}
-          <PaymentElement onReady={() => setCardReady(true)} onChange={(event) => setCardComplete(event.complete)}
-            onLoadError={() => { setCardReady(false); setError("Secure card fields could not load. Check your connection and reload."); }} />
+          {stripeLoadFailed || cardLoadError ? <p role="alert" className="booking-error">Secure card fields could not load. Check your connection and reload.</p> : !cardReady && <p role="status">Loading secure card fields…</p>}
+          <PaymentElement onReady={() => { setCardReady(true); setCardLoadError(false); }}
+            onChange={(event) => { setCardComplete(event.complete); if (event.complete) { setCardReady(true); setCardLoadError(false); } }}
+            onLoadError={() => { setCardReady(false); setCardLoadError(true); }} />
           {paymentIntentSecret && <p>Your appointment is temporarily reserved. You can retry your payment here.</p>}
         </>}
         <fieldset className="booking-locked-details" disabled={submitting || Boolean(paymentIntentSecret)}>

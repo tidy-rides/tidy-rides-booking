@@ -204,6 +204,7 @@ try {
       return {
         createToken() {}, createPaymentMethod() {}, confirmCardPayment() {},
         elements(options) {
+          if (options.amount !== 7575) throw new Error("Invalid initial amount");
           return {
             amount: options.amount,
             update(next) { this.amount = next.amount; },
