@@ -1,4 +1,4 @@
-import { paymentMethods } from "@/lib/integrations/payments";
+import { paymentMethods, stripePublishableKey } from "@/lib/integrations/payments";
 import { smsEnabled } from "@/lib/integrations/providers";
 import { bookingConfig } from "@/lib/booking/config";
 import { listCatalog, listItemExtras } from "@/lib/booking/service";
@@ -30,7 +30,7 @@ export async function BookingPage({ embedded = false }: { embedded?: boolean }) 
       </div>
       <div className="booking-category"><span>Car Seat and Stroller Cleaning</span></div>
       <div id="book" className="booking-shell">
-        {config && ready ? <BookingForm catalog={catalog} extraAssignments={extraAssignments} config={config} methods={methods} smsAvailable={smsEnabled()} /> : (
+        {config && ready ? <BookingForm catalog={catalog} extraAssignments={extraAssignments} config={config} methods={methods} smsAvailable={smsEnabled()} stripeKey={!embedded && methods.card ? stripePublishableKey() : undefined} /> : (
           <section className="booking-card booking-unavailable">
             <h2 className="text-lg font-semibold">Online booking is currently unavailable</h2>
             <p className="mt-2 text-muted">Please check back later for appointments.</p>

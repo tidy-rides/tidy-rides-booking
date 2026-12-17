@@ -29,6 +29,8 @@
     "@neon/config": "^1.14.14",
     "@neon/env": "^2.1.17",
     "@radix-ui/react-slot": "^1.5.0",
+    "@stripe/react-stripe-js": "^8.0.1",
+    "@stripe/stripe-js": "^10.5.1",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "drizzle-orm": "^0.45.4",
