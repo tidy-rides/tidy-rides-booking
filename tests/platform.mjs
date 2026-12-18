@@ -38,11 +38,24 @@ const providers = createServer(async (request, response) => {
     assert.equal(request.headers.authorization, "Bearer local_resend_key");
     messages.push(JSON.parse(payload));
     result = { id: randomUUID() };
-  } else if (request.url?.endsWith("/Messages.json")) {
+  } else if (request.url === "/messages") {
+    assert.equal(request.method, "POST");
+    assert.equal(request.headers.authorization, "quo_fixture_key");
+    assert.equal(request.headers["quo-api-version"], "2026-03-30");
+    assert.equal(request.headers["content-type"], "application/json");
+    const { from, to, content } = JSON.parse(payload);
+    assert.equal(from, "PNfixture");
+    assert.equal(to.length, 1);
+    assert.match(content, /Reply STOP to opt out\.$/);
     smsAttempts++;
     if (smsAttempts === 1) response.statusCode = 429;
-    else messages.push({ smsTo: form.get("To"), text: form.get("Body") });
-    result = { sid: randomUUID() };
+    else {
+      response.statusCode = 202;
+      messages.push({ smsTo: to[0], text: content });
+    }
+    result = { data: { id: randomUUID(), status: "queued" } };
+  } else if (request.url?.endsWith("/Messages.json")) {
+    assert.fail("Twilio must not be called when Quo is selected");
   } else if (request.url === "/v1/checkout/sessions" && request.method === "POST") {
     const bookingId = form.get("client_reference_id");
     const inline = form.get("ui_mode") === "elements";
@@ -172,6 +185,7 @@ try {
     BOOKING_CURRENCY: "USD", BOOKING_TIME_ZONE: "America/Los_Angeles", BOOKING_TERMS_URL: "", BOOKING_TAX_BASIS_POINTS: "100",
     BOOKING_STAFF_CAPACITY: "false", BOOKING_ALLOW_ALL_US_ZIPS: "true", BOOKING_ALLOW_CASH: "true", BOOKING_ALLOW_CARD: "true", STRIPE_SECRET_KEY: "sk_test_fixture",
     STRIPE_WEBHOOK_SECRET: secret, STRIPE_PUBLISHABLE_KEY: "pk_test_fixture", RESEND_API_KEY: "local_resend_key", EMAIL_FROM: "Tidy Rides <sender@example.test>",
+    SMS_PROVIDER: "quo", QUO_API_KEY: "quo_fixture_key", QUO_PHONE_NUMBER_ID: "PNfixture",
     TWILIO_ACCOUNT_SID: "ACfixture", TWILIO_API_KEY: "SKfixture", TWILIO_API_SECRET: "fixture",
     TWILIO_MESSAGING_SERVICE_SID: "MGfixture", NOTIFICATION_WORKER_SECRET: workerSecret,
     TIDY_TEST_PROVIDER_ORIGIN: "http://127.0.0.1:" + fixturePort,
@@ -629,7 +643,7 @@ try {
   await customer.page.getByRole("button", { name: "Sign out" }).click();
   await customer.page.waitForURL(base + "/sign-in");
   assert.equal((await customer.context.request.get(base + "/api/portal")).status(), 401);
-  console.log("Passed notification delivery, transient SMS retry, and sign-out checks");
+  console.log("Passed Quo SMS acceptance, transient rate-limit retry, and sign-out checks");
   const nationalStart = day(10);
   const nationalEnd = new Date(Date.parse(nationalStart) + 3600000).toISOString();
   await operate(operator.context, { action: "window", zip: "00000", serviceId: service, capacity: 1, startsAt: nationalStart, endsAt: nationalEnd });
