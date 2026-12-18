@@ -9,9 +9,10 @@ export async function POST(request: Request) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
   // An outage in Stripe must not prevent already-queued notifications from sending.
-  const [delivery, reconciliation] = await Promise.allSettled([
-    deliverNotifications(), reconcileExpiredCheckouts(),
-  ]);
+  // Run sequentially so reconciliation can queue new confirmations for this batch,
+  // without overlapping transactions on the same database connection.
+  const [reconciliation] = await Promise.allSettled([reconcileExpiredCheckouts()]);
+  const [delivery] = await Promise.allSettled([deliverNotifications()]);
   if (delivery.status === "rejected" || reconciliation.status === "rejected") {
     console.error("Booking worker task failed", {
       notificationsFailed: delivery.status === "rejected",
