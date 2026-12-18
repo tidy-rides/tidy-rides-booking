@@ -9,6 +9,12 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { chromium } from "playwright";
 import pg from "pg";
+import { contractorPayout, minorAmount } from "../lib/booking/price.ts";
+
+assert.equal(minorAmount("155.25", 100), 15525);
+assert.equal(minorAmount("155.251", 100), undefined);
+assert.equal(contractorPayout({ total: 22965, tax: 215, transportFee: 4000, tip: 1250 }, 5000), 14000);
+assert.equal(contractorPayout({ total: 18180, tax: 180, transportFee: null, tip: 0 }, 5000), 9090);
 
 const allowedParent = "https://booking-parent.example.test";
 const build = spawnSync(process.execPath, ["node_modules/next/dist/bin/next", "build"], {
@@ -111,7 +117,7 @@ const reservePort = createServer();
 const appPort = await listen(reservePort);
 await new Promise((resolve) => reservePort.close(resolve));
 const base = "http://127.0.0.1:" + appPort;
-const termsUrl = base + "/booking-terms/v1";
+const termsUrl = base + "/booking-terms/v2";
 const database = new PGlite();
 const socket = new PGLiteSocketServer({ db: database, host: "127.0.0.1", port: 0, maxConnections: 32 });
 let app, browser, pool;
@@ -168,6 +174,21 @@ try {
   pool = new pg.Pool({ connectionString });
   await migrate(drizzle(pool), { migrationsFolder: "./drizzle" });
 
+  // Validate the rollout catalog before isolating the earlier regression fixtures.
+  const { rows: seeded } = await database.query("select * from catalog where active order by sort_order");
+  const seedService = seeded.find((row) => row.kind === "service");
+  const seedSeat = seeded.find((row) => row.name === "Car Seat");
+  const seedExtra = seeded.find((row) => row.kind === "extra");
+  assert.equal(seedService.price, 4000);
+  assert.deepEqual(seedService.tip_presets, [1000, 1500, 2000]);
+  assert.deepEqual(seeded.filter((row) => row.kind === "item").map((row) => [row.name, row.price]), [
+    ["Doona", 10000], ["Car Seat", 9000], ["High Back Booster (does not have 5 point harness)", 6000],
+    ["Single Stroller", 11000], ["Double Stroller", 14000], ["Stroller Bassinet", 5000],
+  ]);
+  assert.deepEqual(seedSeat.quantity_prices, [{ quantity: 2, total: 15500 }, { quantity: 3, total: 21000 }, { quantity: 4, total: 27000 }]);
+  assert.ok(seeded.filter((row) => row.kind === "item").every((row) => row.requires_make_model));
+  assert.equal(seedExtra.price, 2000);
+  await database.query("update catalog set active=false");
   const [service, frequency, item, employee, admin, stain, odor] = Array.from({ length: 7 }, () => randomUUID());
   await database.query("insert into users (id,email,role) values ($1,$2,'employee'),($3,$4,'admin')", [employee, employeeEmail, admin, adminEmail]);
   await database.query("insert into catalog (id,kind,name,price,max_quantity,repeat_months) values ($1,'service','Pickup & Delivery',500,1,0),($2,'frequency','Every 3 months',0,1,3),($3,'item','Stroller',7000,2,0),($4,'extra','Stain Treatment',1000,1,0),($5,'extra','Odor Removal',1500,1,0)", [service, frequency, item, stain, odor]);
@@ -209,9 +230,77 @@ try {
   assert.doesNotMatch(embedHtml, /pk_test_fixture/);
   assert.match(await (await fetch(base + "/book")).text(), /pk_test_fixture/);
 
+  // Exercise the new catalog against the real booking API and simulated Stripe.
+  const seedIds = seeded.map((row) => row.id);
+  await database.query("update catalog set active=true where id=any($1::uuid[])", [seedIds]);
+  const newWindow = randomUUID();
+  await database.query("insert into appointment_windows (id,zip,service_id,starts_at,ends_at,capacity) values ($1,'92626',$2,$3,$4,20)",
+    [newWindow, seedService.id, day(15), new Date(Date.parse(day(15)) + 3600000).toISOString()]);
+  const pricingBooking = (quantity, cleaning, tip = 0) => {
+    const subtotal = cleaning + 4000 + 2000;
+    return { requestId: randomUUID(), zip: "92626", serviceId: seedService.id, windowId: newWindow,
+      items: [{ id: seedSeat.id, quantity, makeModels: Array.from({ length: quantity }, (_, i) => "Model " + (i + 1)),
+        unitExtras: Array.from({ length: quantity }, (_, i) => i === 0 ? [seedExtra.id] : []) }],
+      expectedTotal: subtotal + Math.round(subtotal / 100) + tip, tip, name: "Pricing Fixture",
+      email: "pricing@example.test", phone: "+15550000000", address: "100 Fixture Street", notes: "", smsConsent: false,
+      termsAccepted: true, termsUrl, paymentMethod: "card", checkoutMode: "intent" };
+  };
+  for (const [quantity, cleaning, tip] of [[1, 9000, 0], [2, 15500, 1000], [3, 21000, 1250], [4, 27000, 2000]]) {
+    const data = pricingBooking(quantity, cleaning, tip);
+    const result = await details(await book(data), 201);
+    const { rows: [saved] } = await database.query("select total,transport_fee,tip,lines from bookings where id=$1", [result.id]);
+    assert.equal(saved.total, data.expectedTotal);
+    assert.equal(saved.transport_fee, 4000);
+    assert.equal(saved.tip, tip);
+    const line = saved.lines.find((line) => line.id === seedSeat.id);
+    assert.equal(line.lineTotal, cleaning);
+    assert.deepEqual(line.makeModels, data.items[0].makeModels);
+    assert.equal([...intents.values()].find((intent) => intent.metadata.bookingId === result.id).amount, data.expectedTotal);
+    assert.deepEqual(await details(await book(data), 201), result);
+  }
+  const bad = pricingBooking(2, 15500);
+  await details(await book({ ...bad, items: [{ ...bad.items[0], makeModels: ["only one"] }] }), 422);
+  await details(await book({ ...bad, items: [{ ...bad.items[0], makeModels: undefined }] }), 422);
+  await details(await book({ ...bad, expectedTotal: bad.expectedTotal - 1 }), 409);
+  await details(await book({ ...bad, tip: -1 }), 400);
+  await details(await book({ ...bad, termsUrl: base + "/booking-terms/v1" }), 409);
+  // Remove only isolated pricing test records so the original scenarios retain their assumptions.
+  await database.query("delete from bookings where window_id=$1", [newWindow]);
+  await database.query("delete from appointment_windows where id=$1", [newWindow]);
+  await database.query("update catalog set active=false where id=any($1::uuid[])", [seedIds]);
+  intents.clear();
+  console.log("Passed catalog migration, all quantity tiers, per-item make/model, biohazard, transport, tips, Stripe amount and stale quote checks.");
+
+  if (process.env.TEST_PRICING_ONLY !== "1") {
   const executablePath = process.env.BROWSER_EXECUTABLE ||
     ["C:/Program Files/Google/Chrome/Application/chrome.exe", "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"].find(existsSync);
   browser = await chromium.launch(executablePath ? { executablePath } : {});
+  await database.query("update catalog set active=true where id in ($1,$2)", [seedSeat.id, seedExtra.id]);
+  await database.query("update catalog set price=4000 where id=$1", [service]);
+  const pricingPage = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true });
+  await pricingPage.goto(base + "/embed/book");
+  const addSeat = pricingPage.getByRole("button", { name: "Add one Car Seat", exact: true });
+  await addSeat.click();
+  await addSeat.click();
+  const seat1 = pricingPage.getByRole("group", { name: "Car Seat 1", exact: true });
+  const seat2 = pricingPage.getByRole("group", { name: "Car Seat 2", exact: true });
+  await seat1.getByLabel("Make and model of car seat/stroller").fill("Model A");
+  await seat2.getByLabel("Make and model of car seat/stroller").fill("Model B");
+  assert.equal(await seat2.getByLabel("Make and model of car seat/stroller").getAttribute("required"), "");
+  await seat1.getByRole("button", { name: "Why we ask for make and model" }).click();
+  await seat1.getByRole("tooltip").waitFor();
+  await seat1.getByLabel("Biohazard - urine, vomit, blowout").check();
+  await pricingPage.getByRole("button", { name: "Custom tip" }).click();
+  await pricingPage.getByLabel("Custom tip (USD)").fill("12.50");
+  await pricingPage.getByRole("region", { name: "Booking summary" }).getByText("$229.65", { exact: true }).waitFor();
+  await pricingPage.getByRole("button", { name: "No tip", exact: true }).click();
+  await pricingPage.getByRole("region", { name: "Booking summary" }).getByText("$217.15", { exact: true }).waitFor();
+  await pricingPage.getByRole("button", { name: "Remove one Car Seat", exact: true }).click();
+  assert.equal(await seat2.count(), 0);
+  await pricingPage.close();
+  await database.query("update catalog set active=false where id in ($1,$2)", [seedSeat.id, seedExtra.id]);
+  await database.query("update catalog set price=500 where id=$1", [service]);
+  console.log("Passed mobile per-unit make/model, tooltip, tier total, biohazard, custom and no-tip controls.");
   const stripeFixture = async (page) => page.route("https://js.stripe.com/**", (route) => route.fulfill({
     contentType: "application/javascript",
     body: `window.Stripe = function () {
@@ -257,7 +346,7 @@ try {
   await mobile.getByLabel("Fixture card number").waitFor();
   await mobile.getByLabel("Cash on Pickup").check();
   await mobile.getByLabel("ZIP code").fill("92626");
-  assert.equal(await mobile.getByText("Extras for your items").count(), 0);
+  assert.equal(await mobile.getByText("Item details & extras").count(), 0);
   const addStroller = mobile.getByRole("button", { name: "Add one Stroller" });
   const removeStroller = mobile.getByRole("button", { name: "Remove one Stroller" });
   await addStroller.click();
@@ -484,11 +573,11 @@ try {
   assert.deepEqual(queuedSteps, Array.from({ length: 7 }, (_, index) => ({ event: "job-step/" + (index + 1), channel: "email" })));
   await operate(operator.context, { ...settings, share: "25" });
   await operator.page.goto(base + "/admin?module=reports");
-  await operator.page.getByRole("cell", { name: "$90.90", exact: true }).waitFor();
+  await operator.page.getByRole("cell", { name: "$92.50", exact: true }).waitFor();
   await operator.page.getByLabel("Contractor").selectOption(employee);
   await operator.page.getByRole("button", { name: "Generate report" }).click();
   await operator.page.waitForURL(/employee=/);
-  await operator.page.getByRole("cell", { name: "$90.90", exact: true }).waitFor();
+  await operator.page.getByRole("cell", { name: "$92.50", exact: true }).waitFor();
   await operate(operator.context, { action: "cash-received", bookingId: cash.id });
   assert.equal((await list(customer.context))[0].paymentStatus, "paid");
   const { rows: [reminder] } = await database.query("select available_at from notifications where booking_id = $1 and event = 'repeat_reminder' limit 1", [cash.id]);
@@ -542,10 +631,21 @@ try {
   await operator.page.getByText("Showing windows fully covered", { exact: false }).waitFor();
   assert.deepEqual(await operator.page.locator("table input[name=id]").evaluateAll((fields) => [...new Set(fields.map((field) => field.value))]), [windows[0]]);
   await operator.page.getByRole("link", { name: "Catalog and pricing" }).click();
+  const seatCatalog = operator.page.locator("details").filter({ has: operator.page.getByText("Car Seat · item · Inactive", { exact: true }) });
+  await seatCatalog.getByText("Car Seat · item · Inactive", { exact: true }).click();
+  await seatCatalog.getByLabel("Quantity pricing (optional)").fill("2=150\n3=210\n4=270");
+  await seatCatalog.getByRole("button", { name: "Save entry" }).click();
+  await seatCatalog.getByRole("status").getByText("Saved.", { exact: true }).waitFor();
+  const { rows: [editedSeat] } = await database.query("select quantity_prices from catalog where id=$1", [seedSeat.id]);
+  assert.equal(editedSeat.quantity_prices[0].total, 15000);
+  await operate(operator.context, { action: "catalog", id: seedSeat.id, kind: "item", name: "Car Seat",
+    price: 9000, maxQuantity: 4, active: false, sortOrder: 20, requiresMakeModel: true,
+    quantityPrices: [{ quantity: 2, total: 19000 }] }, 422);
+  await seatCatalog.getByText("Car Seat · item · Inactive", { exact: true }).click();
   await operator.page.getByText("Stroller · item", { exact: true }).click();
   const extrasSettings = operator.page.getByRole("group", { name: "Available extras for Stroller" });
   await extrasSettings.getByLabel("Odor Removal").uncheck();
-  await operator.page.getByRole("button", { name: "Save available extras" }).click();
+  await operator.page.locator("details").filter({ has: operator.page.getByText("Stroller · item", { exact: true }) }).getByRole("button", { name: "Save available extras" }).click();
   await operator.page.getByRole("status").getByText("Saved.", { exact: true }).waitFor();
   const storefront = await browser.newPage();
   const openItem = async () => {
@@ -558,7 +658,7 @@ try {
   await details(await book({ ...card, items: [{ id: item, quantity: 1, unitExtras: [[odor]] }] }), 422);
   await operate(operator.context, { action: "item-extras", itemId: item, extraIds: [] });
   await openItem();
-  assert.equal(await storefront.getByText("Extras for your items").count(), 0);
+  assert.equal(await storefront.getByText("Item details & extras").count(), 0);
   await storefront.close();
   console.log("Passed admin extras assignment, booking visibility, and rejection of unassigned extras.");
   await details(await book({ ...card, expectedTotal: 7400 }), 409);
@@ -782,6 +882,7 @@ try {
   assert.match(unavailableSms.error, /SMS notifications are currently unavailable/);
   await cardOnly.close();
   console.log("Passed card-only configuration, rejection of cash API requests, and distinct unavailable SMS error.");
+  }
 } finally {
   await browser?.close();
   if (app) {

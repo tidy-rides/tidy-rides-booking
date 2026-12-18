@@ -7,7 +7,7 @@ import { allUsZipsEnabled, customerZip, nationwideWindowZip } from "./coverage";
 import { contractorZips } from "@/lib/db/operations";
 import { availableStaff, staffCapacityEnabled, staffForWindow } from "./staffing";
 import { pickupAndDeliveryService } from "./fulfillment";
-import { taxFor } from "./price";
+import { itemTotal, maxMoney, maxTip, taxFor } from "./price";
 import { bookingConfig } from "./config";
 import { isSmsPhoneNumber, normalizePhoneNumber } from "./phone";
 import { paymentMethods, checkout, directPayment, stripePublishableKey } from "@/lib/integrations/payments";
@@ -23,8 +23,9 @@ export const bookingInput = coverageQuery.extend({
   windowId: uuid,
   frequencyId: uuid.optional(),
   items: z.array(z.object({
-    id: uuid, quantity: z.number().int().positive(), unitExtras: z.array(z.array(uuid).max(50)).max(100).optional(),
+    id: uuid, quantity: z.number().int().min(1).max(100), makeModels: z.array(z.string().trim().min(1).max(200)).max(100).optional(), unitExtras: z.array(z.array(uuid).max(50)).max(100).optional(),
   })).min(1).max(100),
+  tip: z.number().int().min(0).max(maxTip).default(0),
   extras: z.array(uuid).max(100).optional(),
   expectedTotal: z.number().int().min(0).max(2147483647),
   name: z.string().trim().min(1).max(160),
@@ -94,7 +95,7 @@ export async function reserve(input: z.infer<typeof bookingInput>) {
   if (input.smsConsent && !isSmsPhoneNumber(input.phone)) {
     throw new BookingError("Enter a valid 10-digit US phone number or an international number with its country code to receive SMS.", 422);
   }
-  const requestHash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
+  const requestHash = createHash("sha256").update(JSON.stringify(input.tip === 0 ? { ...input, tip: undefined } : input)).digest("hex");
 
   const booking = await getDb().transaction(async (tx) => {
     if (staffCapacityEnabled()) await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('tidy-operations', 0))`);
@@ -160,7 +161,13 @@ export async function reserve(input: z.infer<typeof bookingInput>) {
       if (!row || row.kind !== kind || quantity > row.maxQuantity) {
         throw new BookingError("A selection is unavailable. Reload the form to check the catalog.", 422);
       }
-      return { id, name: row.name, quantity, unitPrice: row.price };
+      const item = input.items.find((entry) => entry.id === id);
+      if (kind === "item" && ((row.requiresMakeModel && !item?.makeModels) ||
+          (item?.makeModels && item.makeModels.length !== quantity))) {
+        throw new BookingError("Enter the make and model for each selected item.", 422);
+      }
+      const lineTotal = itemTotal(row.price, quantity, kind === "item" ? row.quantityPrices : []);
+      return { id, name: row.name, quantity, unitPrice: row.price, lineTotal, makeModels: item?.makeModels };
     });
     const itemExtraLinks = extraIds.length ? await tx.select().from(catalogItemExtras).where(and(
       inArray(catalogItemExtras.itemId, input.items.map((item) => item.id)),
@@ -182,10 +189,12 @@ export async function reserve(input: z.infer<typeof bookingInput>) {
         }
       }
     }
-    const subtotal = lines.reduce((sum, line) => sum + line.quantity * line.unitPrice, 0);
-    if (!Number.isSafeInteger(subtotal) || subtotal > 2147483647) throw new BookingError("The total exceeds the supported amount.", 422);
+    const subtotal = lines.reduce((sum, line) => sum + (line.lineTotal ?? line.quantity * line.unitPrice), 0);
+    if (!Number.isSafeInteger(subtotal) || subtotal > maxMoney) throw new BookingError("The total exceeds the supported amount.", 422);
     const tax = taxFor(subtotal, config.taxBasisPoints);
-    const total = subtotal + tax;
+    const total = subtotal + tax + input.tip;
+    if (total > maxMoney) throw new BookingError("The total exceeds the supported amount.", 422);
+    const transportFee = catalogById.get(input.serviceId)!.price;
     const repeatMonths = input.frequencyId ? catalogById.get(input.frequencyId)!.repeatMonths : 0;
     if (total !== input.expectedTotal) throw new BookingError("The price changed. Reload the form to review it.", 409);
 
@@ -207,7 +216,7 @@ export async function reserve(input: z.infer<typeof bookingInput>) {
       additionalContact: input.secondaryEmail || input.secondaryPhone || input.apartment ? {
         secondaryEmail: input.secondaryEmail, secondaryPhone: input.secondaryPhone, apartment: input.apartment,
       } : undefined,
-      currency: config.currency, termsUrl: input.termsUrl, total, tax, repeatMonths, lines, smsConsent: input.smsConsent,
+      currency: config.currency, termsUrl: input.termsUrl, total, tax, transportFee, tip: input.tip, repeatMonths, lines, smsConsent: input.smsConsent,
     }).returning();
     if (!card) await queueNotification(tx, created, "confirmed", "Your Tidy Rides cleaning is booked.");
     return created;

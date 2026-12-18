@@ -18,6 +18,7 @@ export function BookingCard({ booking, window, showContact, showPayment, childre
     <ul className="grid gap-1 text-sm">
       {booking.lines.map((line) => <li key={line.attachedTo ? line.attachedTo.itemId + ":" + line.attachedTo.unit + ":" + line.id : line.id}>
         {line.quantity > 1 && line.quantity + " × "}{line.name}
+        {line.makeModels?.map((model, i) => <span className="block text-muted" key={i}>Item {i + 1}: {model}</span>)}
         {line.attachedTo && <span className="text-muted"> · {line.attachedTo.itemName} {line.attachedTo.unit}</span>}
       </li>)}
     </ul>
@@ -29,6 +30,7 @@ export function BookingCard({ booking, window, showContact, showPayment, childre
     </div>}
     {showPayment && <div className="text-sm">
       <p>{moneyLabel(booking.total, booking.currency)} · {displayStatus(booking.paymentMethod)} · {displayStatus(booking.paymentStatus)}</p>
+      {booking.transportFee !== null && <p>Transport {moneyLabel(booking.transportFee, booking.currency)} · Tip {moneyLabel(booking.tip, booking.currency)}</p>}
       {booking.paidAt && <p>Payment recorded {new Intl.DateTimeFormat("en", { dateStyle: "medium", timeZone: "UTC" }).format(booking.paidAt)}</p>}
       {booking.refundedAmount > 0 && <p>Refunded {moneyLabel(booking.refundedAmount, booking.currency)}</p>}
     </div>}

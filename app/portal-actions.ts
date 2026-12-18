@@ -1,6 +1,8 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { bookingConfig } from "@/lib/booking/config";
+import { minorAmount } from "@/lib/booking/price";
 import { currentUser } from "@/lib/auth/session";
 import { applyOperation, PortalError } from "@/lib/portal/operations";
 
@@ -8,8 +10,27 @@ export async function submitOperation(_: { message: string; ok?: boolean }, form
   const user = await currentUser();
   if (!user) return { message: "Sign in to continue." };
   const clean = Object.fromEntries([...form.entries()].filter(([key]) => !key.startsWith("$ACTION_")));
-  const input = { ...clean, active: form.has("active"), extraIds: form.getAll("extraIds") };
+  const input: Record<string, unknown> = { ...clean, active: form.has("active"), requiresMakeModel: form.has("requiresMakeModel"), extraIds: form.getAll("extraIds") };
   try {
+    if (input.action === "catalog") {
+      const scale = bookingConfig()?.scale ?? 100;
+      const parseMoney = (value: string) => {
+        const parsed = minorAmount(value, scale);
+        if (parsed === undefined) throw new PortalError("Enter a valid nonnegative price.", 422);
+        return parsed;
+      };
+      if (typeof input.priceMajor === "string") input.price = parseMoney(input.priceMajor);
+      if (typeof input.quantityPricesMajor === "string") {
+        input.quantityPrices = input.quantityPricesMajor.split("\n").map((line) => line.trim()).filter(Boolean).map((line) => {
+          const match = /^(\d+)\s*=\s*(\d+(?:\.\d+)?)$/.exec(line);
+          if (!match) throw new PortalError("Enter each tier as quantity=total price.", 422);
+          return { quantity: Number(match[1]), total: parseMoney(match[2]) };
+        });
+      }
+      if (typeof input.tipPresetsMajor === "string") {
+        input.tipPresets = input.tipPresetsMajor.trim() ? input.tipPresetsMajor.split(",").map((value) => parseMoney(value.trim())) : [];
+      }
+    }
     await applyOperation(user, input);
     revalidatePath("/" + user.role);
     if (form.get("action") === "progress") {
@@ -17,7 +38,7 @@ export async function submitOperation(_: { message: string; ok?: boolean }, form
       revalidatePath("/employee");
       revalidatePath("/customer");
     }
-    if (form.get("action") === "item-extras") {
+    if (["item-extras", "catalog"].includes(String(form.get("action")))) {
       revalidatePath("/book");
       revalidatePath("/embed/book");
     }

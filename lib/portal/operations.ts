@@ -5,6 +5,7 @@ import { loginLinks, sessions } from "@/lib/auth/schema";
 import { pickupAndDeliveryService } from "@/lib/booking/fulfillment";
 import { getDb } from "@/lib/db";
 import { appointmentWindows, bookings, catalog, catalogItemExtras, serviceAreas, users } from "@/lib/db/schema";
+import { maxTip } from "@/lib/booking/price";
 import { jobSteps, pickupPhotoMaxBytes, pickupPhotoStep } from "@/lib/booking/progress";
 import { changes, contractorZips, pickupPhotos, shifts } from "@/lib/db/operations";
 import { queueNotification } from "@/lib/integrations/notifications";
@@ -30,11 +31,29 @@ const optionalShare = z.union([
   z.union([z.string(), z.number()]).transform(String).pipe(z.string().regex(/^\d{1,3}(\.\d{1,2})?$/))
     .transform((value) => Math.round(Number(value) * 100)).pipe(z.number().max(10000)),
 ]);
+const tier = z.object({ quantity: z.number().int().min(2).max(100), total: z.number().int().min(0).max(2147483647) });
+const quantityPrices = z.union([
+  z.array(tier).max(99),
+  z.string().max(3000).transform((value, ctx) => {
+    const lines = value.split(/\n/).map((line) => line.trim()).filter(Boolean);
+    if (lines.some((line) => !/^\d+\s*=\s*\d+$/.test(line))) {
+      ctx.addIssue({ code: "custom", message: "Enter each tier as quantity=total in minor units." });
+      return z.NEVER;
+    }
+    return lines.map((line) => { const [quantity, total] = line.split("=").map(Number); return { quantity, total }; });
+  }).pipe(z.array(tier).max(99)),
+]).default([]);
+const tipPresets = z.union([
+  z.array(z.number().int().positive().max(maxTip)).max(6),
+  z.string().max(100).regex(/^\s*(?:\d+(?:\s*,\s*\d+)*)?\s*$/)
+    .transform((value) => value.trim() ? value.split(",").map(Number) : [])
+    .pipe(z.array(z.number().int().positive().max(maxTip)).max(6)),
+]).default([1000, 1500, 2000]);
 const range = { startsAt: date, endsAt: date };
 const schemas = z.discriminatedUnion("action", [
   z.object({ action: z.literal("catalog"), id: uuid.or(z.literal("")).optional(),
     kind: z.enum(["service", "frequency", "item", "extra"]), name: z.string().trim().min(1).max(120),
-    price: z.coerce.number().int().min(0).max(2147483647), maxQuantity: quantity, repeatMonths: z.coerce.number().int().min(0).max(120).default(0), sortOrder: z.coerce.number().int().min(0).max(2147483647), active: z.boolean() }),
+    price: z.coerce.number().int().min(0).max(2147483647), maxQuantity: quantity, repeatMonths: z.coerce.number().int().min(0).max(120).default(0), sortOrder: z.coerce.number().int().min(0).max(2147483647), active: z.boolean(), quantityPrices, requiresMakeModel: z.boolean().default(false), tipPresets }),
   z.object({ action: z.literal("item-extras"), itemId: uuid, extraIds: z.array(uuid).max(250) }),
   z.object({ action: z.literal("window"), zip: zip.or(z.literal(nationwideWindowZip)), serviceId: uuid, capacity: quantity, ...range }),
   z.object({ action: z.literal("window-settings"), id: uuid, capacity: quantity, active: z.boolean() }),
@@ -101,6 +120,13 @@ export async function applyOperation(user: User, raw: unknown) {
       case "catalog": {
         const { action: _, id, ...values } = input;
         if (values.kind !== "frequency" && values.repeatMonths) throw new PortalError("Only frequency entries can set a reminder interval.", 400);
+        if (values.kind === "item" && (values.maxQuantity > 100 ||
+          new Set(values.quantityPrices.map((tier) => tier.quantity)).size !== values.quantityPrices.length ||
+          values.quantityPrices.some((tier) => tier.quantity > values.maxQuantity || tier.total > values.price * tier.quantity))) {
+          throw new PortalError("Quantity tiers must be unique, within the maximum quantity, and no higher than regular pricing.", 422);
+        }
+        if (values.kind !== "item") { values.quantityPrices = []; values.requiresMakeModel = false; }
+        if (new Set(values.tipPresets).size !== values.tipPresets.length) throw new PortalError("Tip presets must be unique.", 422);
         if (id) {
           const [updated] = await db.update(catalog).set(values).where(and(eq(catalog.id, id), eq(catalog.kind, values.kind))).returning();
           if (!updated) throw new PortalError("Catalog entry was not found or its type changed.");
