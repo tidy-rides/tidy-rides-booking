@@ -1,5 +1,6 @@
 import { and, asc, eq, gt, isNull, lte, or } from "drizzle-orm";
 import { getDb } from "@/lib/db";
+import { isSmsPhoneNumber } from "@/lib/booking/phone";
 import { pickupPhotoEvent } from "@/lib/booking/progress";
 import { notifications, pickupPhotos } from "@/lib/db/operations";
 import type { bookings } from "@/lib/db/schema";
@@ -12,7 +13,7 @@ export async function queueNotification(tx: Transaction, booking: typeof booking
   const body = message + " Booking reference: " + booking.id + ".";
   const recipients: { channel: "email" | "sms"; recipient: string }[] = [];
   if (emailEnabled()) recipients.push({ channel: "email", recipient: booking.email });
-  if (!emailOnly && smsEnabled() && booking.smsConsent && /^\+[1-9]\d{7,14}$/.test(booking.phone)) {
+  if (!emailOnly && smsEnabled() && booking.smsConsent && isSmsPhoneNumber(booking.phone)) {
     recipients.push({ channel: "sms", recipient: booking.phone });
   }
   if (recipients.length) await tx.insert(notifications).values(
