@@ -331,7 +331,7 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
               maxLength={field.max} className="booking-input" />
           </label>)}
         </div>
-        {smsAvailable && <label className="booking-check"><input type="checkbox" name="sms" /> Send booking updates by SMS. Include your phone country code above.</label>}
+        {smsAvailable && <label className="booking-check"><input type="checkbox" name="sms" /> Send booking updates by SMS. Include your phone country code above. Message frequency varies; message and data rates may apply. Reply STOP to opt out or HELP for help.</label>}
         <div className="booking-address">
           <label>Pickup and delivery address<input name="address" required maxLength={500} autoComplete="street-address" placeholder="Type address" className="booking-input" /></label>
           <label>Apt / Suite<input name="apartment" maxLength={80} autoComplete="address-line2" placeholder="#" className="booking-input" /></label>
