@@ -9,6 +9,7 @@ import { availableStaff, staffCapacityEnabled, staffForWindow } from "./staffing
 import { pickupAndDeliveryService } from "./fulfillment";
 import { taxFor } from "./price";
 import { bookingConfig } from "./config";
+import { isSmsPhoneNumber, normalizePhoneNumber } from "./phone";
 import { paymentMethods, checkout, directPayment, stripePublishableKey } from "@/lib/integrations/payments";
 import { queueNotification } from "@/lib/integrations/notifications";
 import { smsEnabled } from "@/lib/integrations/providers";
@@ -28,10 +29,10 @@ export const bookingInput = coverageQuery.extend({
   expectedTotal: z.number().int().min(0).max(2147483647),
   name: z.string().trim().min(1).max(160),
   email: z.email().max(254).transform((email) => email.toLowerCase()),
-  phone: z.string().trim().min(7).max(32),
+  phone: z.string().trim().min(7).max(32).transform(normalizePhoneNumber),
   address: z.string().trim().min(1).max(500),
   secondaryEmail: z.email().max(254).optional(),
-  secondaryPhone: z.string().trim().min(7).max(32).optional(),
+  secondaryPhone: z.string().trim().min(7).max(32).transform(normalizePhoneNumber).optional(),
   apartment: z.string().trim().min(1).max(80).optional(),
   notes: z.string().trim().max(2000),
   smsConsent: z.boolean(),
@@ -87,8 +88,11 @@ export async function reserve(input: z.infer<typeof bookingInput>) {
   if ((input.checkoutMode === "elements" || input.checkoutMode === "intent") && (method !== "card" || !stripePublishableKey())) {
     throw new BookingError("Card payment on this page is currently unavailable. Reload the form.", 422);
   }
-  if (input.smsConsent && (!smsEnabled() || !/^\+[1-9]\d{7,14}$/.test(input.phone))) {
-    throw new BookingError("Enter an international phone number with a country code to receive SMS.", 422);
+  if (input.smsConsent && !smsEnabled()) {
+    throw new BookingError("SMS notifications are currently unavailable. Uncheck SMS updates to continue with email.", 503);
+  }
+  if (input.smsConsent && !isSmsPhoneNumber(input.phone)) {
+    throw new BookingError("Enter a valid 10-digit US phone number or an international number with its country code to receive SMS.", 422);
   }
   const requestHash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
 

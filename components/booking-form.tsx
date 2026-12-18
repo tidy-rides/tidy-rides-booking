@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { catalog as catalogTable } from "@/lib/db/schema";
+import { normalizePhoneNumber } from "@/lib/booking/phone";
 import { taxFor } from "@/lib/booking/price";
 import { BookingTermsDialog } from "./booking-terms-dialog";
 import { BookingCalendar } from "./booking-calendar";
@@ -174,8 +175,8 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
           requestId: id, paymentMethod, checkoutMode: inlinePayment ? "intent" : undefined, zip, serviceId, windowId, expectedTotal: total,
           items: items.map(({ id, quantity, unitExtras }) => ({ id, quantity, unitExtras })),
           name: [fields.get("firstName"), fields.get("lastName")].map((value) => String(value ?? "").trim()).filter(Boolean).join(" "),
-          email: fields.get("email"), phone: fields.get("phone"), address: fields.get("address"),
-          secondaryEmail: fields.get("secondaryEmail") || undefined, secondaryPhone: fields.get("secondaryPhone") || undefined,
+          email: fields.get("email"), phone: normalizePhoneNumber(String(fields.get("phone") ?? "")), address: fields.get("address"),
+          secondaryEmail: fields.get("secondaryEmail") || undefined, secondaryPhone: normalizePhoneNumber(String(fields.get("secondaryPhone") ?? "")) || undefined,
           apartment: fields.get("apartment") || undefined, notes: fields.get("notes"), smsConsent: fields.has("sms"),
           termsAccepted: fields.has("terms"), termsUrl: config.termsUrl,
         });
@@ -324,14 +325,15 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
             { name: "lastName", label: "Last name", type: "text", autocomplete: "family-name", placeholder: "Ex: Lee", max: 79, required: true },
             { name: "email", label: "Email address", type: "email", autocomplete: "email", placeholder: "Ex: example@xyz.com", max: 254, required: true },
             { name: "secondaryEmail", label: "Secondary email address", type: "email", placeholder: "Ex: example@xyz.com", max: 254 },
-            { name: "phone", label: "Phone no", type: "tel", autocomplete: "tel", placeholder: "Phone No.", max: 32, required: true },
-            { name: "secondaryPhone", label: "Secondary phone no", type: "tel", placeholder: "Phone No.", max: 32 },
+            { name: "phone", label: "Phone no", type: "tel", autocomplete: "tel", placeholder: "(555) 123-4567", max: 32, required: true },
+            { name: "secondaryPhone", label: "Secondary phone no", type: "tel", placeholder: "(555) 123-4567", max: 32 },
           ].map((field) => <label key={field.name}>{field.label}
             <input required={field.required} name={field.name} type={field.type} autoComplete={field.autocomplete} placeholder={field.placeholder}
-              maxLength={field.max} className="booking-input" />
+              maxLength={field.max} className="booking-input"
+              onBlur={field.type === "tel" ? (event) => { event.currentTarget.value = normalizePhoneNumber(event.currentTarget.value); } : undefined} />
           </label>)}
         </div>
-        {smsAvailable && <label className="booking-check"><input type="checkbox" name="sms" /> Send booking updates by SMS. Include your phone country code above. Message frequency varies; message and data rates may apply. Reply STOP to opt out or HELP for help.</label>}
+        {smsAvailable && <label className="booking-check"><input type="checkbox" name="sms" /> Send booking updates by SMS. US numbers automatically use +1; include a country code for other countries. Message frequency varies; message and data rates may apply. Reply STOP to opt out or HELP for help.</label>}
         <div className="booking-address">
           <label>Pickup and delivery address<input name="address" required maxLength={500} autoComplete="street-address" placeholder="Type address" className="booking-input" /></label>
           <label>Apt / Suite<input name="apartment" maxLength={80} autoComplete="address-line2" placeholder="#" className="booking-input" /></label>

@@ -281,7 +281,14 @@ try {
   await mobile.getByLabel("First name").fill("Fixture");
   await mobile.getByLabel("Last name").fill("Customer");
   await mobile.getByLabel("Email address", { exact: true }).fill(email);
-  await mobile.getByLabel("Phone no", { exact: true }).fill("+15550000000");
+  const phoneField = mobile.getByLabel("Phone no", { exact: true });
+  await phoneField.fill("(555) 000-0000");
+  await phoneField.blur();
+  assert.equal(await phoneField.inputValue(), "+15550000000");
+  const secondaryPhoneField = mobile.getByLabel("Secondary phone no");
+  await secondaryPhoneField.fill("1 555 000 0001");
+  await secondaryPhoneField.blur();
+  assert.equal(await secondaryPhoneField.inputValue(), "+15550000001");
   await mobile.getByLabel("Pickup and delivery address").fill("100 Fixture Street");
   await mobile.getByLabel("Apt / Suite").fill("4B");
   await mobile.getByLabel("Secondary email address").fill("backup@example.test");
@@ -296,16 +303,27 @@ try {
   assert.equal(mobile.url(), base + "/book");
   await mobile.getByRole("button", { name: "Save Booking" }).click();
   await mobile.getByRole("heading", { name: "Your booking is confirmed" }).waitFor();
-  const { rows: [cash] } = await database.query("select id, total, tax, terms_url, additional_contact, lines from bookings where email = $1", [email]);
+  const { rows: [cash] } = await database.query("select id, total, tax, terms_url, additional_contact, lines, phone from bookings where email = $1", [email]);
   assert.equal(cash.total, 18180);
   assert.equal(cash.tax, 180);
   const extrasByUnit = cash.lines.filter((line) => line.attachedTo).map((line) => [line.id, line.attachedTo.unit]);
   assert.deepEqual(extrasByUnit, [[stain, 1], [odor, 1], [stain, 2]]);
   assert.equal(cash.terms_url, termsUrl);
-  assert.deepEqual(cash.additional_contact, { apartment: "4B", secondaryEmail: "backup@example.test" });
+  assert.equal(cash.phone, "+15550000000");
+  assert.deepEqual(cash.additional_contact, { apartment: "4B", secondaryEmail: "backup@example.test", secondaryPhone: "+15550000001" });
   await mobile.close();
   const embeddedPage = await browser.newPage();
   await embeddedPage.goto(base + "/embed/book");
+  const embedPhone = embeddedPage.getByLabel("Phone no", { exact: true });
+  await embedPhone.fill("5550000000");
+  await embedPhone.blur();
+  assert.equal(await embedPhone.inputValue(), "+15550000000");
+  await embedPhone.fill("+44 7700 900123");
+  await embedPhone.blur();
+  assert.equal(await embedPhone.inputValue(), "+447700900123");
+  await embedPhone.fill("+15550000000");
+  await embedPhone.blur();
+  assert.equal(await embedPhone.inputValue(), "+15550000000");
   await embeddedPage.getByLabel("New credit card").check();
   await embeddedPage.getByRole("button", { name: "Save Booking" }).waitFor();
   await embeddedPage.getByText("Complete payment securely through Stripe Checkout in a new tab.").waitFor();
@@ -605,7 +623,16 @@ try {
   assert.equal((await list(customer.context)).find((entry) => entry.id === directHeld.id).paymentStatus, "paid");
   await operate(operator.context, { action: "cancel", bookingId: directHeld.id, reason: "Fixture completed" });
   await operate(operator.context, { action: "refund", bookingId: directHeld.id });
-  const expiredDirect = await details(await book({ ...direct, requestId: randomUUID() }), 201);
+  // Direct API clients get the same normalization and validation as the browser.
+  await details(await book({ ...direct, requestId: randomUUID(), phone: "+15550000", smsConsent: true }), 422);
+  await details(await book({ ...direct, requestId: randomUUID(), phone: "555-000-000", smsConsent: true }), 422);
+  await details(await book({ ...direct, requestId: randomUUID(), phone: "5550000000 ext 2", smsConsent: true }), 422);
+  const pendingRaw = { ...direct, requestId: randomUUID(), phone: "555.000.0000", smsConsent: true };
+  const expiredDirect = await details(await book(pendingRaw), 201);
+  const { rows: [normalized] } = await database.query("select phone, sms_consent from bookings where id=$1", [expiredDirect.id]);
+  assert.equal(normalized.phone, "+15550000000");
+  assert.equal(normalized.sms_consent, true);
+  assert.deepEqual(await details(await book({ ...pendingRaw, phone: "+15550000000" }), 201), expiredDirect);
   const expiredIntent = [...intents.values()].find((item) => item.metadata.bookingId === expiredDirect.id);
   await database.query("update bookings set checkout_expires_at = now() - interval '1 minute' where id=$1", [expiredDirect.id]);
   console.log("Passed hosted, legacy inline and deferred card checkout, retries, capacity race, signed webhooks and refund checks");
@@ -736,7 +763,7 @@ try {
   await stopForCardOnly;
   app = spawn(process.execPath, ["--import", new URL("./fixtures/providers.mjs", import.meta.url).href,
     "node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", String(appPort)], {
-    env: { ...env, BOOKING_ALLOW_CASH: "false" }, stdio: "inherit",
+    env: { ...env, BOOKING_ALLOW_CASH: "false", QUO_PHONE_NUMBER_ID: "" }, stdio: "inherit",
   });
   ready = false;
   for (let attempt = 0; attempt < 60 && !ready; attempt++) {
@@ -750,8 +777,11 @@ try {
   assert.equal(await cardOnly.getByText("Cash on Pickup", { exact: true }).count(), 0);
   assert.equal(await cardOnly.getByRole("button", { name: "Continue to payment" }).count(), 0);
   await details(await book({ ...card, requestId: randomUUID(), paymentMethod: "cash" }), 503);
+  assert.equal(await cardOnly.getByLabel("Send booking updates by SMS.", { exact: false }).count(), 0);
+  const unavailableSms = await details(await book({ ...card, requestId: randomUUID(), phone: "+15550000000", smsConsent: true }), 503);
+  assert.match(unavailableSms.error, /SMS notifications are currently unavailable/);
   await cardOnly.close();
-  console.log("Passed card-only booking configuration and rejection of cash API requests.");
+  console.log("Passed card-only configuration, rejection of cash API requests, and distinct unavailable SMS error.");
 } finally {
   await browser?.close();
   if (app) {
