@@ -10,7 +10,7 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "admin:bootstrap": "node scripts/bootstrap-admin.mjs",
-    "test:platform": "node tests/platform.mjs"
+    "test:platform": "node tests/booking-worker.mjs && node tests/platform.mjs"
   },
   "repository": {
     "type": "git",

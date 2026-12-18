@@ -29,7 +29,7 @@ export function smsEnabled() {
 }
 
 export class DeliveryError extends Error {
-  constructor(readonly retryable: boolean, readonly ambiguous = false) { super("Notification delivery failed"); }
+  constructor(readonly retryable: boolean, readonly ambiguous = false, readonly status?: number) { super("Notification delivery failed"); }
 }
 
 export async function sendEmail(to: string, subject: string, text: string, key: string, attachment?: { filename: string; content: string }) {
@@ -44,7 +44,7 @@ export async function sendEmail(to: string, subject: string, text: string, key: 
     body: JSON.stringify({ from: process.env.EMAIL_FROM, to: [to], subject, text, ...(attachment ? { attachments: [attachment] } : {}) }),
     signal: AbortSignal.timeout(8000),
   });
-  if (!response.ok) throw new DeliveryError(response.status === 429 || response.status >= 500);
+  if (!response.ok) throw new DeliveryError(response.status === 429 || response.status >= 500, false, response.status);
 }
 
 export async function sendSms(to: string, body: string) {
@@ -65,7 +65,7 @@ export async function sendSms(to: string, body: string) {
       signal: AbortSignal.timeout(8000),
       redirect: "error",
     });
-    if (response.status !== 202) throw new DeliveryError(response.status === 429, response.status >= 500);
+    if (response.status !== 202) throw new DeliveryError(response.status === 429, response.status >= 500, response.status);
     return;
   }
   const account = process.env.TWILIO_ACCOUNT_SID;
@@ -76,5 +76,5 @@ export async function sendSms(to: string, body: string) {
     body: new URLSearchParams({ To: to, Body: content, MessagingServiceSid: process.env.TWILIO_MESSAGING_SERVICE_SID! }),
     signal: AbortSignal.timeout(8000),
   });
-  if (!response.ok) throw new DeliveryError(response.status === 429, response.status >= 500);
+  if (!response.ok) throw new DeliveryError(response.status === 429, response.status >= 500, response.status);
 }

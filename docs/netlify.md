@@ -4,7 +4,29 @@
 2. Create a hosted PostgreSQL database. From a trusted local terminal, set `DATABASE_URL` to its connection string and run `npm ci`, `npm run db:migrate`, and `npm run admin:bootstrap -- your-admin-email`. Use the real admin email and an empty production database. When Neon supplies both URLs, use pooled DATABASE_URL on Netlify and provide DATABASE_URL_UNPOOLED to the local migration command. Drizzle uses the direct URL when both are present.
 3. In Netlify, set `DATABASE_URL` for Functions and set `APP_ORIGIN` to the final HTTPS site origin with no trailing slash. Set `BOOKING_CURRENCY`, `BOOKING_TIME_ZONE`, and optionally `BOOKING_TERMS_URL` to override the built-in booking terms. To start with cash bookings, set `BOOKING_ALLOW_CASH=true`. Set `BOOKING_EMBED_ORIGINS` at build time only if the iframe will be used.
 4. Configure Resend with a verified sender domain for email links and notifications. For optional admin password sign-in, set `ADMIN_PASSWORD_EMAIL` and a freshly generated `ADMIN_PASSWORD_HASH` using the format in the README. Keep provider keys and the password hash in Netlify's environment settings.
-5. Set a random `NOTIFICATION_WORKER_SECRET` of at least 32 characters for Functions. The included scheduled function calls the booking worker every 15 minutes on the production deploy. Adjust the interval in `netlify.toml` if you need faster delivery and your hosting allowance supports it.
+5. Set a random `NOTIFICATION_WORKER_SECRET` of at least 32 characters for Functions. The included scheduled function calls the booking worker every 15 minutes on the production deploy using the Netlify site URL (not a stale APP_ORIGIN). See Cloud compute → Functions → booking-worker for invocation logs and Run now. Do not manually invoke on previews against production credentials. Adjust the interval in `netlify.toml` if you need faster delivery and your hosting allowance supports it.
 6. Redeploy after setting environment variables. Sign in, configure your real catalog, service ZIPs and booking windows, then check `/book`, the portal and notification delivery before taking customer bookings.
 
 When rolling out contractor ZIP coverage, confirm which ZIP codes each active contractor serves before deploying. In staffed mode the public calendar requires a contractor who serves the customer ZIP and can cover the full appointment. The migration starts contractor ZIP lists empty, so arrange for those lists to be populated at rollout to avoid a gap in online availability.
+
+### Notification troubleshooting
+
+- Keep `APP_ORIGIN` equal to the current public HTTPS booking origin (no trailing slash). Update Stripe webhook endpoints and verify email-link URLs after a site migration.
+- Verify `NOTIFICATION_WORKER_SECRET` (at least 32 random characters), provider credentials and sender settings in the production Functions environment. Redeploy only with explicit approval.
+- Check the `booking-worker` log for its processed/reconciled counts, HTTP failures or missing configuration. The API logs provider HTTP status and retry decisions without printing recipients, message contents or secrets.
+- Run the following read-only query in the production SQL editor to distinguish no queued messages from unprocessed or rejected ones (no customer details are returned):
+
+```sql
+SELECT channel, event, attempts,
+  CASE WHEN delivered_at IS NOT NULL THEN 'accepted'
+       WHEN failed_at IS NOT NULL THEN 'failed'
+       WHEN lease_until > now() THEN 'leased'
+       WHEN available_at > now() THEN 'scheduled'
+       ELSE 'pending' END AS state,
+  count(*) AS messages
+FROM notifications
+GROUP BY 1, 2, 3, 4
+ORDER BY 1, 2, 3, 4;
+```
+
+Do not blindly requeue failed messages: SMS acceptance may be uncertain and customers could receive duplicates. For accepted rows check Resend/Quo delivery logs, which track actual provider outcomes.
