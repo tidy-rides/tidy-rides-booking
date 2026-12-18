@@ -88,7 +88,10 @@ export async function reserve(input: z.infer<typeof bookingInput>) {
   if ((input.checkoutMode === "elements" || input.checkoutMode === "intent") && (method !== "card" || !stripePublishableKey())) {
     throw new BookingError("Card payment on this page is currently unavailable. Reload the form.", 422);
   }
-  if (input.smsConsent && (!smsEnabled() || !isSmsPhoneNumber(input.phone))) {
+  if (input.smsConsent && !smsEnabled()) {
+    throw new BookingError("SMS notifications are currently unavailable. Uncheck SMS updates to continue with email.", 503);
+  }
+  if (input.smsConsent && !isSmsPhoneNumber(input.phone)) {
     throw new BookingError("Enter a valid 10-digit US phone number or an international number with its country code to receive SMS.", 422);
   }
   const requestHash = createHash("sha256").update(JSON.stringify(input)).digest("hex");

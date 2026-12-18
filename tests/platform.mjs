@@ -763,7 +763,7 @@ try {
   await stopForCardOnly;
   app = spawn(process.execPath, ["--import", new URL("./fixtures/providers.mjs", import.meta.url).href,
     "node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", String(appPort)], {
-    env: { ...env, BOOKING_ALLOW_CASH: "false" }, stdio: "inherit",
+    env: { ...env, BOOKING_ALLOW_CASH: "false", QUO_PHONE_NUMBER_ID: "" }, stdio: "inherit",
   });
   ready = false;
   for (let attempt = 0; attempt < 60 && !ready; attempt++) {
@@ -777,8 +777,11 @@ try {
   assert.equal(await cardOnly.getByText("Cash on Pickup", { exact: true }).count(), 0);
   assert.equal(await cardOnly.getByRole("button", { name: "Continue to payment" }).count(), 0);
   await details(await book({ ...card, requestId: randomUUID(), paymentMethod: "cash" }), 503);
+  assert.equal(await cardOnly.getByLabel("Send booking updates by SMS.", { exact: false }).count(), 0);
+  const unavailableSms = await details(await book({ ...card, requestId: randomUUID(), phone: "+15550000000", smsConsent: true }), 503);
+  assert.match(unavailableSms.error, /SMS notifications are currently unavailable/);
   await cardOnly.close();
-  console.log("Passed card-only booking configuration and rejection of cash API requests.");
+  console.log("Passed card-only configuration, rejection of cash API requests, and distinct unavailable SMS error.");
 } finally {
   await browser?.close();
   if (app) {
