@@ -1,3 +1,4 @@
+import { bookingConfig } from "@/lib/booking/config";
 import { staffCapacityEnabled } from "@/lib/booking/staffing";
 import { and, asc, eq, inArray, or } from "drizzle-orm";
 import { redirect } from "next/navigation";
@@ -19,6 +20,9 @@ import { AdminDashboard } from "@/components/portal/admin-dashboard";
 import { AdminSchedule } from "@/components/portal/admin-calendar";
 
 function CatalogEditor({ entry }: { entry?: typeof catalog.$inferSelect }) {
+  const config = bookingConfig();
+  const scale = config?.scale ?? 100;
+  const currency = config?.currency ?? "USD";
   return <OperationForm operation="catalog" label={entry ? "Save entry" : "Add entry"}>
     {entry && <><input type="hidden" name="id" value={entry.id} /><input type="hidden" name="kind" value={entry.kind} /></>}
     {!entry && <Select label="Type" name="kind">
@@ -27,10 +31,23 @@ function CatalogEditor({ entry }: { entry?: typeof catalog.$inferSelect }) {
     {entry?.kind === "service" ? <input type="hidden" name="name" value={entry.name} /> :
       <Input label="Name" name="name" defaultValue={entry?.name} required maxLength={120} />}
     <div className="grid gap-3 sm:grid-cols-3">
-      <Input label="Price in minor units" type="number" name="price" min={0} defaultValue={entry?.price ?? 0} required />
+      <Input label={(entry?.kind === "service" ? "Transport fee" : "Unit price") + " (" + currency + ")"} type="number" name="priceMajor" min={0} step={1 / scale} defaultValue={(entry?.price ?? 0) / scale} required />
       <Input label="Maximum quantity" type="number" name="maxQuantity" min={1} defaultValue={entry?.maxQuantity ?? 1} required />
       <Input label="Display order" type="number" name="sortOrder" min={0} defaultValue={entry?.sortOrder ?? 0} required />
     </div>
+    {(!entry || entry.kind === "item") && <>
+      <label className="grid gap-1 text-sm font-medium">Quantity pricing (optional)
+        <textarea name="quantityPricesMajor" rows={4} className="rounded-lg border border-edge bg-white px-3 py-2 font-mono"
+          placeholder={"2=155\n3=210\n4=270"}
+          defaultValue={entry?.quantityPrices.map((tier) => tier.quantity + "=" + tier.total / scale).join("\n") ?? ""} />
+        <span className="font-normal text-muted">One quantity=total price per line. For example, 2=155 is 155 {currency} total for two. Quantities without a tier use the regular unit price.</span>
+      </label>
+      <label className="flex gap-2 text-sm"><input type="checkbox" name="requiresMakeModel" defaultChecked={entry?.requiresMakeModel ?? true} /> Require make and model per item</label>
+    </>}
+    {entry?.kind === "service" && <label className="grid gap-1 text-sm font-medium">Tip presets ({currency}, comma separated)
+      <input name="tipPresetsMajor" className="rounded-lg border border-edge bg-white px-3 py-2" defaultValue={entry.tipPresets.map((amount) => amount / scale).join(", ")} />
+      <span className="font-normal text-muted">For example: 10, 15, 20. No tip and custom amount are always available.</span>
+    </label>}
     <input type="hidden" name="repeatMonths" value="0" />
     <Toggle label="Visible in booking" checked={entry?.active ?? true} />
   </OperationForm>;

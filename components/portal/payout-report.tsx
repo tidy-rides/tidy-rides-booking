@@ -1,5 +1,6 @@
 import { Temporal } from "@js-temporal/polyfill";
 import { and, asc, eq, gte, lt, sql } from "drizzle-orm";
+import { contractorPayout } from "@/lib/booking/price";
 import { getDb } from "@/lib/db";
 import { appointmentWindows, bookings, users } from "@/lib/db/schema";
 import { Input, Panel, Select, moneyLabel } from "./shared";
@@ -24,7 +25,7 @@ export async function PayoutReport({ query }: { query: { employee?: string; from
   const jobDate = sql<Date>`coalesce(${bookings.completedAt}, ${appointmentWindows.startsAt})`
     .mapWith(appointmentWindows.startsAt);
   const jobs = invalid ? [] : await db.select({
-    id: bookings.id, employeeId: users.id, email: users.email, total: bookings.total, currency: bookings.currency,
+    id: bookings.id, employeeId: users.id, email: users.email, total: bookings.total, tax: bookings.tax, transportFee: bookings.transportFee, tip: bookings.tip, currency: bookings.currency,
     rate: bookings.completedPayoutBasisPoints, currentRate: users.payoutBasisPoints, date: jobDate,
   }).from(bookings).innerJoin(users, eq(users.id, bookings.employeeId))
     .innerJoin(appointmentWindows, eq(appointmentWindows.id, bookings.windowId))
@@ -37,7 +38,7 @@ export async function PayoutReport({ query }: { query: { employee?: string; from
   const groups = new Map<string, { email: string; currency: string; count: number; total: number; payout: number; missing: number }>();
   const details = jobs.map((job) => {
     const rate = job.rate ?? job.currentRate;
-    const payout = rate === null ? null : Math.round(job.total * rate / 10000);
+    const payout = contractorPayout(job, rate);
     const key = job.employeeId + ":" + job.currency;
     const group = groups.get(key) ?? { email: job.email, currency: job.currency, count: 0, total: 0, payout: 0, missing: 0 };
     group.count++;
@@ -49,7 +50,7 @@ export async function PayoutReport({ query }: { query: { employee?: string; from
   });
   const formatDate = new Intl.DateTimeFormat("en-US", { timeZone: zone, dateStyle: "medium" });
   return <Panel title="Employee payouts">
-    <p className="mb-4 max-w-prose text-sm text-muted">Payouts use the full booking price for completed jobs, rounded to the nearest cent per job. Jobs without a saved completion rate use the contractor’s current share. Older jobs without a completion date use the appointment date.</p>
+    <p className="mb-4 max-w-prose text-sm text-muted">Payouts include the contractor’s share of cleaning and extras (excluding tax), plus 100% of the transport fee and tip. Historical bookings retain the original full-price calculation. Jobs without a saved completion rate use the contractor’s current share. Older jobs without a completion date use the appointment date.</p>
     <form action="/admin" className="mb-5 flex flex-wrap items-end gap-3">
       <input type="hidden" name="module" value="reports" />
       <Select label="Contractor" name="employee" defaultValue={selected?.id ?? ""}>
@@ -80,12 +81,14 @@ export async function PayoutReport({ query }: { query: { employee?: string; from
           <summary className="cursor-pointer font-medium">View job breakdown</summary>
           <div className="mt-3 overflow-x-auto">
             <table className="w-full min-w-[44rem] text-left text-sm">
-              <thead className="bg-cream"><tr>{["Date", "Contractor", "Booking reference", "Price", "Share", "Payout"].map((label) =>
+              <thead className="bg-cream"><tr>{["Date", "Contractor", "Booking reference", "Price", "Transport", "Tip", "Share", "Payout"].map((label) =>
                 <th scope="col" key={label} className="p-2">{label}</th>)}</tr></thead>
               <tbody>{details.map((job) => <tr key={job.id} className="border-b border-edge">
                 <td className="p-2 whitespace-nowrap">{formatDate.format(job.date)}</td>
                 <td className="p-2">{job.email}</td><th scope="row" className="p-2 font-normal">{job.id}</th>
                 <td className="p-2 tabular-nums">{moneyLabel(job.total, job.currency)}</td>
+                <td className="p-2 tabular-nums">{job.transportFee === null ? "—" : moneyLabel(job.transportFee, job.currency)}</td>
+                <td className="p-2 tabular-nums">{moneyLabel(job.tip, job.currency)}</td>
                 <td className="p-2">{job.rate === null ? "Unset" : job.rate / 100 + "%"}</td>
                 <td className="p-2 tabular-nums">{job.payout === null ? "—" : moneyLabel(job.payout, job.currency)}</td>
               </tr>)}</tbody>

@@ -5,7 +5,7 @@ export function bookingConfig() {
   const timeZone = process.env.BOOKING_TIME_ZONE;
   const externalTermsUrl = process.env.BOOKING_TERMS_URL?.trim();
   const origin = appOrigin();
-  const termsUrl = externalTermsUrl || (origin && origin + "/booking-terms/v1");
+  const termsUrl = externalTermsUrl || (origin && origin + "/booking-terms/v2");
   const taxBasisPoints = Number(process.env.BOOKING_TAX_BASIS_POINTS ?? "0");
   if (!Number.isInteger(taxBasisPoints) || taxBasisPoints < 0 || taxBasisPoints > 10000) return null;
   if (!currency || !timeZone || !termsUrl || !/^[A-Z]{3}$/.test(currency)) return null;
