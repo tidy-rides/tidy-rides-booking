@@ -58,6 +58,11 @@ export async function deliverNotifications() {
     } catch (error) {
       const retry = job.attempts < 5 && (error instanceof DeliveryError
         ? error.retryable && !error.ambiguous : job.channel === "email");
+      console.warn("Notification provider request failed", {
+        channel: job.channel, attempt: job.attempts, retry,
+        status: error instanceof DeliveryError ? error.status : undefined,
+        ambiguous: error instanceof DeliveryError ? error.ambiguous : true,
+      });
       await db.update(notifications).set(retry ? {
         availableAt: new Date(Date.now() + 60_000 * 2 ** job.attempts), leaseUntil: null,
       } : { failedAt: new Date(), leaseUntil: null }).where(lease);
