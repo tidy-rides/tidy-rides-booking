@@ -212,10 +212,11 @@ async function Contractors() {
               <summary className="cursor-pointer break-all text-sm font-medium">
                 {employee.email} · {employee.active ? "Active" : "Inactive"} · Priority {employee.priority ?? "unset"} · {employee.share === null ? "Share unset" : employee.share / 100 + "% share"}
               </summary>
-              <OperationForm operation="employee-contact" label="Save notification contact" className="mt-3">
+              <OperationForm operation="employee-contact" label="Save contractor profile" className="mt-3">
                 <Input name="displayName" label="Customer-facing name" defaultValue={employee.displayName ?? ""} maxLength={100} />
                 <input type="hidden" name="employeeId" value={employee.id} />
-                <p className="text-sm text-muted">Assignment emails go to {employee.email}.</p>
+                <Input name="email" label="Account email" type="email" defaultValue={employee.email} required maxLength={254} />
+                <p className="text-sm text-muted">Changing the account email signs the contractor out on all devices. Confirm the new address with the contractor first.</p>
                 <Input name="phone" label="Contractor phone number" type="tel" autoComplete="tel" defaultValue={employee.phone ?? ""} maxLength={32} />
                 <label className="flex gap-2 text-sm"><input type="checkbox" name="smsConsent" defaultChecked={employee.smsConsent} /> Contractor agreed to receive assignment SMS notifications</label>
               </OperationForm>
@@ -229,6 +230,7 @@ async function Contractors() {
               </OperationForm>
               <OperationForm operation="employee-password" label={employee.hasPassword ? "Reset password" : "Set password"} className="mt-3">
                 <input type="hidden" name="employeeId" value={employee.id} />
+                <p className="text-sm text-muted">Resetting the password signs the contractor out on all devices.</p>
                 <Input name="password" label="New password (at least 14 characters)" type="password"
                   autoComplete="new-password" required minLength={14} maxLength={256} />
               </OperationForm>

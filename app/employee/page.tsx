@@ -6,7 +6,9 @@ import { contractorZips, shifts } from "@/lib/db/operations";
 import { portalBookings } from "@/lib/portal/operations";
 import { BookingCard, ProgressForm } from "@/components/portal/booking";
 import { calendarMonth, MonthCalendar } from "@/components/portal/month-calendar";
-import { ModuleShell } from "@/components/portal/module-shell";
+import { EmployeeShell } from "@/components/portal/employee-shell";
+import { logoutEmployee } from "./login/actions";
+import { Button } from "@/components/ui/button";
 import { AvailabilityDialog } from "@/components/portal/availability-dialog";
 import { OperationForm } from "@/components/portal/form";
 import { Panel, Pagination, pageNumber, Input } from "@/components/portal/shared";
@@ -14,19 +16,19 @@ import { Panel, Pagination, pageNumber, Input } from "@/components/portal/shared
 import { EmployeePushSettings } from "@/components/portal/employee-notifications";
 import { pushPublicKey } from "@/lib/integrations/push";
 
-const modules = [["availability", "Availability"], ["coverage", "Service ZIP Codes"], ["jobs", "Assigned Jobs"], ["notifications", "Notifications"]] as const;
 type Query = { module?: string; page?: string; month?: string };
 
 export default async function Page({ searchParams }: { searchParams: Promise<Query> }) {
   const user = await requireRole("employee");
   const query = await searchParams;
-  const selected = query.module === "jobs" || query.module === "coverage" || query.module === "notifications" ? query.module : "availability";
-  return <ModuleShell selected={selected} email={user.email} modules={modules} base="/employee" label="Employee modules">
+  const selected = query.module === "jobs" || query.module === "coverage" || query.module === "notifications" || query.module === "profile" ? query.module : "availability";
+  return <EmployeeShell selected={selected} email={user.email} displayName={user.contractorDisplayName}>
     {selected === "jobs" ? <AssignedJobs user={user} page={pageNumber(query.page)} />
       : selected === "coverage" ? <Coverage employeeId={user.id} />
       : selected === "notifications" ? <NotificationSettings user={user} />
+      : selected === "profile" ? <Profile user={user} />
       : <Availability employeeId={user.id} query={query} />}
-  </ModuleShell>;
+  </EmployeeShell>;
 }
 
 async function Availability({ employeeId, query }: { employeeId: string; query: Query }) {
@@ -103,15 +105,37 @@ function NotificationSettings({ user }: { user: Awaited<ReturnType<typeof requir
       <EmployeePushSettings publicKey={pushPublicKey()} />
     </Panel>
     <Panel title="Email and SMS">
-      <p className="mb-4 text-sm text-muted">Assignment emails go to your account: <strong className="break-all">{user.email}</strong>.</p>
-      <OperationForm operation="my-notifications" label="Save contact settings">
-        <Input name="displayName" label="Customer-facing name" defaultValue={user.contractorDisplayName ?? ""} maxLength={100} />
+      <p className="break-all text-sm text-muted">Assignment emails go to {user.email}.</p>
+      <p className="mt-2 text-sm">SMS updates: {user.contractorSmsConsent ? "Enabled" : "Disabled"}</p>
+      <Link href="/employee?module=profile" className="mt-4 inline-block text-sm font-semibold text-forest underline underline-offset-4">Edit contact details and SMS preferences</Link>
+    </Panel>
+  </div>;
+}
+
+function Profile({ user }: { user: Awaited<ReturnType<typeof requireRole>> }) {
+  return <div className="grid max-w-xl gap-5">
+    <Panel title="Personal information">
+      <OperationForm operation="my-notifications" label="Save profile">
+        <Input name="displayName" label="Customer-facing name" autoComplete="name" defaultValue={user.contractorDisplayName ?? ""} maxLength={100} />
+        <Input label="Account email" type="email" value={user.email} readOnly />
+        <p className="-mt-1 text-xs text-muted">Contact an admin to update your sign-in email.</p>
         <Input name="phone" label="Phone number (optional)" type="tel" autoComplete="tel" defaultValue={user.contractorPhone ?? ""}
           placeholder="(555) 123-4567" maxLength={32} />
         <label className="flex items-start gap-2 text-sm"><input type="checkbox" name="smsConsent" defaultChecked={user.contractorSmsConsent} />
           <span>Send me booking assignment updates by SMS. Message and data rates may apply. Reply STOP to opt out.</span>
         </label>
       </OperationForm>
+    </Panel>
+    <Panel title={user.passwordHash ? "Change password" : "Set password"}>
+      <p className="mb-4 text-sm text-muted">Use at least 14 characters. Changing your password signs you out on all devices; enable push notifications again after signing in.</p>
+      <OperationForm operation="my-password" label={user.passwordHash ? "Change password" : "Set password"}>
+        {user.passwordHash && <Input name="currentPassword" label="Current password" type="password" autoComplete="current-password" required maxLength={256} />}
+        <Input name="password" label="New password" type="password" autoComplete="new-password" required minLength={14} maxLength={256} />
+        <Input name="confirmPassword" label="Confirm new password" type="password" autoComplete="new-password" required minLength={14} maxLength={256} />
+      </OperationForm>
+    </Panel>
+    <Panel title="Account">
+      <form action={logoutEmployee}><Button type="submit" className="border border-edge bg-white text-ink hover:bg-cream">Sign out</Button></form>
     </Panel>
   </div>;
 }
