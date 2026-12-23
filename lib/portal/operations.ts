@@ -8,12 +8,13 @@ import { appointmentWindows, bookings, catalog, catalogItemExtras, serviceAreas,
 import { maxTip } from "@/lib/booking/price";
 import { jobSteps, pickupPhotoMaxBytes, pickupPhotoStep } from "@/lib/booking/progress";
 import { changes, contractorZips, pickupPhotos, shifts, employeePushSubscriptions } from "@/lib/db/operations";
-import { dispatchContractorNotifications, queueContractorAssignment, queueNotification } from "@/lib/integrations/notifications";
+import { dispatchBookingNotifications, queueContractorAssignment, queueNotification, queueCustomerProgress, queueCustomerReminders } from "@/lib/integrations/notifications";
 import { stripeClient } from "@/lib/integrations/payments";
 import { allUsZipsEnabled, customerZip, nationwideWindowZip, windowMatchesZip } from "@/lib/booking/coverage";
 import { staffCapacityEnabled, staffForWindow } from "@/lib/booking/staffing";
 import { nextCleaning } from "@/lib/booking/recurrence";
 import { appOrigin } from "@/lib/integrations/providers";
+import { managementDigest, managementLinkActive } from "@/lib/booking/manage-token";
 import { businessTime } from "./time";
 import { normalizePhoneNumber, isSmsPhoneNumber } from "@/lib/booking/phone";
 
@@ -52,7 +53,7 @@ const tipPresets = z.union([
 ]).default([1000, 1500, 2000]);
 const contractorPhone = z.string().trim().max(32).transform(normalizePhoneNumber)
   .refine((value) => value === "" || isSmsPhoneNumber(value), "Enter a valid phone number.");
-const contact = { phone: contractorPhone.default(""), smsConsent: z.boolean().default(false) };
+const contact = { displayName: z.string().trim().max(100).refine((value) => !value || /^[\p{L}\p{M}][\p{L}\p{M} .’'\-]*$/u.test(value)).optional(), phone: contractorPhone.default(""), smsConsent: z.boolean().default(false) };
 const range = { startsAt: date, endsAt: date };
 const schemas = z.discriminatedUnion("action", [
   z.object({ action: z.literal("catalog"), id: uuid.or(z.literal("")).optional(),
@@ -105,6 +106,40 @@ export function portalBookings(user: User, limit = 50, offset = 0) {
     .orderBy(desc(appointmentWindows.startsAt), asc(bookings.id)).limit(limit).offset(offset);
 }
 
+type Transaction = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
+type ChangeInput = { windowId: string; reason: string };
+async function submitBookingChange(db: Transaction, booking: typeof bookings.$inferSelect, input: ChangeInput) {
+  const [original] = await db.select().from(appointmentWindows).where(eq(appointmentWindows.id, booking.windowId));
+  if (original.startsAt <= new Date()) throw new PortalError("This appointment has already started.");
+  if (input.windowId) {
+    const [target] = await db.select().from(appointmentWindows).where(and(
+      eq(appointmentWindows.id, input.windowId),
+      eq(appointmentWindows.serviceId, original.serviceId), ne(appointmentWindows.id, original.id),
+      eq(appointmentWindows.active, true), gt(appointmentWindows.startsAt, new Date()),
+    ));
+    if (!target || !windowMatchesZip(target.zip, booking.serviceZip ?? original.zip)) {
+      throw new PortalError("Choose a different window for the same service.");
+    }
+  }
+  const [created] = await db.insert(changes).values({ bookingId: booking.id, windowId: input.windowId || null, reason: input.reason })
+    .onConflictDoNothing().returning();
+  if (!created) throw new PortalError("This booking already has a pending request.");
+}
+
+export async function requestBookingLinkChange(token: string, raw: ChangeInput) {
+  const input = z.object({ windowId: uuid.or(z.literal("")), reason: z.string().trim().min(1).max(500) }).safeParse(raw);
+  if (!input.success) throw new PortalError("Check the submitted fields and try again.", 400);
+  await getDb().transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('tidy-operations', 0))`);
+    const [booking] = await tx.select().from(bookings).where(eq(bookings.managementDigest, managementDigest(token))).for("update");
+    if (!booking) throw new PortalError("This link is invalid or has expired.", 404);
+    const [window] = await tx.select().from(appointmentWindows).where(eq(appointmentWindows.id, booking.windowId));
+    if (!managementLinkActive(window.endsAt)) throw new PortalError("This link is invalid or has expired.", 404);
+    if (booking.status !== "confirmed") throw new PortalError("This booking is unavailable for changes.");
+    await submitBookingChange(tx, booking, input.data);
+  });
+}
+
 export async function applyOperation(user: User, raw: unknown) {
   const parsed = schemas.safeParse(raw);
   if (!parsed.success) throw new PortalError("Check the submitted fields and try again.", 400);
@@ -118,6 +153,7 @@ export async function applyOperation(user: User, raw: unknown) {
 
   if ("smsConsent" in input && input.smsConsent && !input.phone) throw new PortalError("Enter a phone number before enabling SMS.", 422);
   let assignmentToNotify: string | undefined;
+  let customerToNotify: string | undefined;
   const passwordHash = input.action === "employee-password" ? await hashPassword(input.password) : null;
   await getDb().transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('tidy-operations', 0))`);
@@ -189,7 +225,7 @@ export async function applyOperation(user: User, raw: unknown) {
         const [existing] = await db.select().from(users).where(eq(users.email, input.email));
         if (existing?.role === "employee") break;
         if (existing) throw new PortalError("This email already belongs to another account role.");
-        if (!(await db.insert(users).values({ email: input.email, role: "employee", contractorPhone: input.phone || null, contractorSmsConsent: input.smsConsent }).onConflictDoNothing().returning()).length) {
+        if (!(await db.insert(users).values({ email: input.email, role: "employee", contractorDisplayName: input.displayName || null, contractorPhone: input.phone || null, contractorSmsConsent: input.smsConsent }).onConflictDoNothing().returning()).length) {
           throw new PortalError("This email was just registered.");
         }
         break;
@@ -198,6 +234,7 @@ export async function applyOperation(user: User, raw: unknown) {
       case "my-notifications": {
         const id = input.action === "employee-contact" ? input.employeeId : user.id;
         const [employee] = await db.update(users).set({
+          ...(input.displayName !== undefined ? { contractorDisplayName: input.displayName || null } : {}),
           contractorPhone: input.phone || null, contractorSmsConsent: input.smsConsent,
         }).where(and(eq(users.id, id), eq(users.role, "employee"))).returning({ id: users.id });
         if (!employee) throw new PortalError("Contractor was not found.", 404);
@@ -311,7 +348,6 @@ export async function applyOperation(user: User, raw: unknown) {
         break;
       }
       case "progress": {
-        const step = jobSteps[input.step - 1];
         const pickedUp = input.step === pickupPhotoStep;
         const completed = input.step === jobSteps.length;
         const photo = pickedUp && input.photo && /^[A-Za-z0-9+/]+={0,2}$/.test(input.photo) ? Buffer.from(input.photo, "base64") : null;
@@ -331,7 +367,8 @@ export async function applyOperation(user: User, raw: unknown) {
         )).returning();
         if (!updated) throw new PortalError("This job is unavailable or has already changed.");
         if (photo) await db.insert(pickupPhotos).values({ bookingId: updated.id, jpeg: photo });
-        await queueNotification(tx, updated, "job-step/" + input.step, step.message, undefined, true);
+        await queueCustomerProgress(tx, updated, input.step);
+        if ([1, 3, 6, 7].includes(input.step)) customerToNotify = updated.id;
         if (completed && updated.repeatMonths) {
           const [window] = await db.select().from(appointmentWindows).where(eq(appointmentWindows.id, updated.windowId));
           const next = nextCleaning(window.startsAt, updated.repeatMonths, process.env.BOOKING_TIME_ZONE || "UTC");
@@ -349,6 +386,7 @@ export async function applyOperation(user: User, raw: unknown) {
         )).returning();
         if (!updated) throw new PortalError("This booking has no outstanding cash payment.");
         await queueNotification(tx, updated, "cash_received", "We recorded your cash payment.");
+        customerToNotify = updated.id;
         break;
       }
       case "cancel": {
@@ -358,6 +396,7 @@ export async function applyOperation(user: User, raw: unknown) {
         if (!booking) throw new PortalError("Only confirmed bookings can be cancelled.");
         await db.update(changes).set({ status: "declined" }).where(and(eq(changes.bookingId, booking.id), eq(changes.status, "pending")));
         await queueNotification(tx, booking, "cancelled", "Tidy Rides cancelled your appointment. " + input.reason);
+        customerToNotify = booking.id;
         break;
       }
       case "refund": {
@@ -382,21 +421,7 @@ export async function applyOperation(user: User, raw: unknown) {
           eq(bookings.id, input.bookingId), ownedBy(user), eq(bookings.status, "confirmed"),
         )).for("update");
         if (!booking) throw new PortalError("This booking is unavailable for changes.");
-        const [original] = await db.select().from(appointmentWindows).where(eq(appointmentWindows.id, booking.windowId));
-        if (original.startsAt <= new Date()) throw new PortalError("This appointment has already started.");
-        if (input.windowId) {
-          const [target] = await db.select().from(appointmentWindows).where(and(
-            eq(appointmentWindows.id, input.windowId),
-            eq(appointmentWindows.serviceId, original.serviceId), ne(appointmentWindows.id, original.id),
-            eq(appointmentWindows.active, true), gt(appointmentWindows.startsAt, new Date()),
-          ));
-          if (!target || !windowMatchesZip(target.zip, booking.serviceZip ?? original.zip)) {
-            throw new PortalError("Choose a different window for the same service.");
-          }
-        }
-        const [created] = await db.insert(changes).values({ bookingId: booking.id, windowId: input.windowId || null, reason: input.reason })
-          .onConflictDoNothing().returning();
-        if (!created) throw new PortalError("This booking already has a pending request.");
+        await submitBookingChange(db, booking, input);
         break;
       }
       case "decision": {
@@ -425,8 +450,9 @@ export async function applyOperation(user: User, raw: unknown) {
               if (occupied >= target.capacity) throw new PortalError("The requested window is full.");
             }
             const [updated] = await db.update(bookings).set({
-              windowId: target.id, employeeId, assignmentVersion: booking.assignmentVersion + 1,
+              windowId: target.id, employeeId, scheduleVersion: booking.scheduleVersion + 1, assignmentVersion: booking.assignmentVersion + 1,
             }).where(eq(bookings.id, booking.id)).returning();
+            await queueCustomerReminders(tx, updated);
             if (await queueContractorAssignment(tx, updated)) assignmentToNotify = updated.id;
           } else {
             await db.update(bookings).set({ status: "cancelled", employeeId: null }).where(eq(bookings.id, booking.id));
@@ -434,9 +460,11 @@ export async function applyOperation(user: User, raw: unknown) {
         }
         await db.update(changes).set({ status: input.decision }).where(eq(changes.id, input.id));
         await queueNotification(tx, booking, "change/" + change.id, "Your " + (change.windowId ? "rescheduling" : "cancellation") + " request was " + input.decision + ".");
+        customerToNotify = booking.id;
         break;
       }
     }
   });
-  if (assignmentToNotify) dispatchContractorNotifications(assignmentToNotify);
+  const bookingToNotify = assignmentToNotify ?? customerToNotify;
+  if (bookingToNotify) dispatchBookingNotifications(bookingToNotify, Boolean(assignmentToNotify));
 }

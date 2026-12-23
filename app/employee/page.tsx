@@ -105,6 +105,7 @@ function NotificationSettings({ user }: { user: Awaited<ReturnType<typeof requir
     <Panel title="Email and SMS">
       <p className="mb-4 text-sm text-muted">Assignment emails go to your account: <strong className="break-all">{user.email}</strong>.</p>
       <OperationForm operation="my-notifications" label="Save contact settings">
+        <Input name="displayName" label="Customer-facing name" defaultValue={user.contractorDisplayName ?? ""} maxLength={100} />
         <Input name="phone" label="Phone number (optional)" type="tel" autoComplete="tel" defaultValue={user.contractorPhone ?? ""}
           placeholder="(555) 123-4567" maxLength={32} />
         <label className="flex items-start gap-2 text-sm"><input type="checkbox" name="smsConsent" defaultChecked={user.contractorSmsConsent} />

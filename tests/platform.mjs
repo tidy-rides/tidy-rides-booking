@@ -56,8 +56,8 @@ const providers = createServer(async (request, response) => {
     assert.equal(from, "PNfixture");
     assert.equal(to.length, 1);
     assert.match(content, /Reply STOP to opt out\.$/);
-    if (to[0] !== "+15550000001") smsAttempts++;
-    if (to[0] !== "+15550000001" && smsAttempts === 1) response.statusCode = 429;
+    if (!["+15550000001", "+15550000002"].includes(to[0])) smsAttempts++;
+    if (!["+15550000001", "+15550000002"].includes(to[0]) && smsAttempts === 1) response.statusCode = 429;
     else {
       response.statusCode = 202;
       messages.push({ smsTo: to[0], text: content });
@@ -220,6 +220,7 @@ try {
     SMS_PROVIDER: "quo", QUO_API_KEY: "quo_fixture_key", QUO_PHONE_NUMBER_ID: "PNfixture",
     TWILIO_ACCOUNT_SID: "ACfixture", TWILIO_API_KEY: "SKfixture", TWILIO_API_SECRET: "fixture",
     TWILIO_MESSAGING_SERVICE_SID: "MGfixture", NOTIFICATION_WORKER_SECRET: workerSecret,
+    CUSTOMER_NOTIFICATION_IMMEDIATE_DELIVERY: "false",
     VAPID_PUBLIC_KEY: vapid.publicKey, VAPID_PRIVATE_KEY: vapid.privateKey, VAPID_SUBJECT: "mailto:push@example.test",
     TIDY_TEST_PROVIDER_ORIGIN: "http://127.0.0.1:" + fixturePort,
   };
@@ -315,7 +316,7 @@ try {
   const post = (path, data, cookie = "") => fetch(base + path, {
     method: "POST", headers: { origin: base, "content-type": "application/json", cookie }, body: JSON.stringify(data),
   });
-  await details(await post("/api/portal", { action: "employee-contact", employeeId: contractor, phone: "5550000001", smsConsent: true }, adminCookie), 200);
+  await details(await post("/api/portal", { action: "employee-contact", employeeId: contractor, displayName: "Alex", phone: "5550000001", smsConsent: true }, adminCookie), 200);
   const { rows: [contact] } = await database.query("select contractor_phone,contractor_sms_consent from users where id=$1", [contractor]);
   assert.equal(contact.contractor_phone, "+15550000001");
   assert.equal(contact.contractor_sms_consent, true);
@@ -333,7 +334,7 @@ try {
   assert.equal((await details(await post("/api/employee/push", { action: "status", endpoint: subscription.endpoint }, employeeCookie), 200)).enabled, true);
   await database.query("insert into contractor_zips (employee_id,zip) values ($1,'92626')", [contractor]);
   await database.query("insert into shifts (employee_id,starts_at,ends_at) values ($1,$2,$3)", [contractor, day(14), day(16)]);
-  const assigned = await details(await book({ ...pricingBooking(1, 9000), paymentMethod: "cash", checkoutMode: undefined }), 201);
+  const assigned = await details(await book({ ...pricingBooking(1, 9000), paymentMethod: "cash", checkoutMode: undefined, phone: "+15550000002", smsConsent: true }), 201);
   const assignment = { action: "assign", bookingId: assigned.id, employeeId: contractor };
   await details(await post("/api/portal", assignment, adminCookie), 200);
   await wait(1000);
@@ -351,10 +352,72 @@ try {
   assert.ok(messages.some((message) => message.to?.includes(contractorEmail) && message.subject === "New Tidy Rides assignment"));
   assert.ok(messages.some((message) => message.smsTo === "+15550000001"));
   assert.equal((await details(await post("/api/employee/push", { action: "unsubscribe", endpoint: subscription.endpoint }, employeeCookie), 200)).enabled, false);
+  // Verify the two customer channels, bearer-link scope and reminder rescheduling.
+  const { rows: confirmations } = await database.query("select channel,body from notifications where booking_id=$1 and event='confirmed' order by channel", [assigned.id]);
+  assert.equal(confirmations.length, 2);
+  assert.equal(confirmations[0].body, confirmations[1].body);
+  assert.match(confirmations[0].body, /Pick-up:.*\nDrop-off:/);
+  const token = confirmations[0].body.match(/manage-booking#([A-Za-z0-9_-]{43})/)[1];
+  const { rows: [digest] } = await database.query("select management_digest from bookings where id=$1", [assigned.id]);
+  assert.equal(digest.management_digest, createHash("sha256").update(token).digest("hex"));
+  const manage = (data) => post("/api/manage-booking", { token, ...data });
+  const view = await details(await manage({ action: "view" }), 200);
+  assert.equal(view.reference, assigned.id);
+  assert.equal(view.canChange, true);
+  assert.equal(view.email, undefined);
+  assert.equal(view.address, undefined);
+  await details(await manage({ action: "view", token: randomBytes(32).toString("base64url") }), 404);
+  await details(await fetch(base + "/api/manage-booking", { method: "POST", headers: { origin: "https://other.example.test", "content-type": "application/json" }, body: JSON.stringify({ action: "view", token }) }), 403);
+  const managementPage = await fetch(base + "/manage-booking");
+  assert.match(await managementPage.text(), /Manage your booking/);
+  assert.match(managementPage.headers.get("x-robots-tag"), /noindex/);
+  const targetWindow = randomUUID();
+  await database.query("insert into appointment_windows (id,zip,service_id,starts_at,ends_at,capacity) values ($1,'92626',$2,$3,$4,2)", [targetWindow, seedService.id, day(18), day(19)]);
+  await details(await manage({ action: "change", windowId: randomUUID(), reason: "Change" }), 409);
+  const changed = await details(await manage({ action: "change", windowId: targetWindow, reason: "New time" }), 200);
+  assert.equal(changed.canChange, false);
+  await details(await manage({ action: "change", windowId: "", reason: "Duplicate" }), 409);
+  const { rows: [request] } = await database.query("select id from booking_changes where booking_id=$1", [assigned.id]);
+  await details(await post("/api/portal", { action: "decision", id: request.id, decision: "approved" }, adminCookie), 200);
+  assert.ok(Math.abs(Date.parse((await details(await manage({ action: "view" }), 200)).pickup) - Date.parse(day(18))) < 30000);
+  const { rows: versions } = await database.query("select distinct event from notifications where booking_id=$1 and event like 'reminder/hour/%' order by event", [assigned.id]);
+  assert.deepEqual(versions.map((row) => row.event), ["reminder/hour/0", "reminder/hour/1"]);
+  // Deliver old due reminders, which must be suppressed; deliver the rescheduled reminder with the latest name.
+  await database.query("update notifications set available_at=now()-interval '1 minute' where booking_id=$1 and event like 'reminder/%/0'", [assigned.id]);
+  await database.query("insert into shifts (employee_id,starts_at,ends_at) values ($1,$2,$3)", [contractor, day(17), day(20)]);
+  await details(await post("/api/portal", assignment, adminCookie), 200);
+  await wait(1000);
+  await database.query("update notifications set available_at=now()-interval '1 minute' where booking_id=$1 and event='reminder/hour/1'", [assigned.id]);
+  const runWorker = () => fetch(base + "/api/internal/notifications", { method: "POST", headers: { Authorization: "Bearer " + workerSecret } });
+  for (let i = 0; i < 4; i++) assert.equal((await runWorker()).status, 200);
+  const { rows: oldReminders } = await database.query("select delivered_at, failed_at from notifications where booking_id=$1 and event like 'reminder/%/0'", [assigned.id]);
+  assert.ok(oldReminders.length >= 2 && oldReminders.every((row) => !row.delivered_at && row.failed_at));
+  assert.ok(messages.some((entry) => entry.smsTo === "+15550000002" && /Alex.*approximately one hour/.test(entry.text)));
+  assert.ok(messages.some((entry) => entry.smsTo === "+15550000002" && entry.text.includes("/manage-booking#" + token)));
+  // Request cancellation, deny it, then complete the job. Review is only queued on completion.
+  await details(await manage({ action: "change", windowId: "", reason: "Cancel" }), 200);
+  const { rows: [cancelRequest] } = await database.query("select id from booking_changes where booking_id=$1 and status='pending'", [assigned.id]);
+  await details(await post("/api/portal", { action: "decision", id: cancelRequest.id, decision: "declined" }, adminCookie), 200);
+  for (const step of [1,2,3,4,5,6,7]) {
+    await details(await post("/api/portal", { action: "progress", bookingId: assigned.id, step, ...(step === 3 ? { photo: "/9j/2Q==" } : {}) }, employeeCookie), 200);
+  }
+  const { rows: progressRows } = await database.query("select event,channel,body from notifications where booking_id=$1 and event like 'job-step/%' order by event,channel", [assigned.id]);
+  assert.deepEqual(progressRows.map(({ event, channel }) => ({ event, channel })), [1,3,6,7].flatMap(step => ["email","sms"].map(channel => ({ event: "job-step/" + step, channel }))));
+  assert.ok(progressRows.some(row => row.body.includes("Alex")));
+  const { rows: review } = await database.query("select channel, available_at, body from notifications where booking_id=$1 and event='review_request'", [assigned.id]);
+  assert.equal(review.length, 2);
+  assert.ok(review.every(row => new Date(row.available_at) > new Date() && row.body.includes("Tidy+Rides+LLC")));
+  assert.equal((await details(await manage({ action: "view" }), 200)).canChange, false);
+  await details(await manage({ action: "change", windowId: "", reason: "Too late" }), 409);
+  await database.query("update appointment_windows set starts_at=now()-interval '32 days', ends_at=now()-interval '31 days' where id=$1", [targetWindow]);
+  await details(await manage({ action: "view" }), 404);
+  await database.query("delete from booking_changes where booking_id=$1", [assigned.id]);
+  console.log("Passed branded confirmation, scoped management link, reschedule, cancellation request, reminder suppression, provider name and review scheduling.");
   await database.query("delete from notifications where booking_id=$1", [assigned.id]);
   await database.query("delete from shifts where employee_id=$1", [contractor]);
   await database.query("delete from bookings where id=$1", [assigned.id]);
   await database.query("delete from users where id=$1", [contractor]);
+  await database.query("delete from appointment_windows where id=$1", [targetWindow]);
   console.log("Passed contractor contact, push access control, encrypted delivery, all assignment channels and duplicate prevention.");
 
   // Remove only isolated pricing test records so the original scenarios retain their assumptions.
@@ -493,6 +556,19 @@ try {
   assert.equal(cash.terms_url, termsUrl);
   assert.equal(cash.phone, "+15550000000");
   assert.deepEqual(cash.additional_contact, { apartment: "4B", secondaryEmail: "backup@example.test", secondaryPhone: "+15550000001" });
+  const { rows: [customerConfirmation] } = await database.query("select body from notifications where booking_id=$1 and event='confirmed' and channel='email'", [cash.id]);
+  const customerLink = customerConfirmation.body.match(/https?:\/\/[^\s]+\/manage-booking#[A-Za-z0-9_-]{43}/)[0];
+  const guest = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  await guest.goto(customerLink);
+  await guest.getByRole("heading", { name: "Appointment details" }).waitFor();
+  await guest.getByRole("button", { name: "Reschedule booking" }).click();
+  await guest.getByLabel("New appointment").waitFor();
+  await guest.getByRole("button", { name: "Back", exact: true }).click();
+  await guest.getByRole("button", { name: "Cancel booking" }).click();
+  await guest.getByRole("heading", { name: "Request cancellation" }).waitFor();
+  await guest.getByRole("button", { name: "Back", exact: true }).click();
+  assert.equal(await guest.getByText(email, { exact: true }).count(), 0);
+  await guest.close();
   await mobile.close();
   const embeddedPage = await browser.newPage();
   await embeddedPage.goto(base + "/embed/book");
@@ -680,8 +756,8 @@ try {
   await operate(operator.context, { action: "progress", bookingId: cash.id, step: 4 }, 403);
   for (const step of [4, 5, 6, 7]) await advance(step);
   const { rows: queuedSteps } = await database.query(
-    "select event, channel from notifications where booking_id=$1 and event like 'job-step/%' order by event", [cash.id]);
-  assert.deepEqual(queuedSteps, Array.from({ length: 7 }, (_, index) => ({ event: "job-step/" + (index + 1), channel: "email" })));
+    "select event, channel from notifications where booking_id=$1 and event like 'job-step/%' order by event,channel", [cash.id]);
+  assert.deepEqual(queuedSteps, [1,3,6,7].flatMap(step => ["email","sms"].map(channel => ({ event: "job-step/" + step, channel }))));
   await operate(operator.context, { ...settings, share: "25" });
   await operator.page.goto(base + "/admin?module=reports");
   await operator.page.getByRole("cell", { name: "$92.50", exact: true }).waitFor();
@@ -859,7 +935,7 @@ try {
     "select id from notifications where channel = 'sms' and attempts = 1 and delivered_at is null and failed_at is null and lease_until is null and event <> 'repeat_reminder' limit 1",
   );
   assert.ok(retried);
-  await database.query("update notifications set available_at = now() - interval '1 minute' where id = $1", [retried.id]);
+  await database.query("update notifications set available_at = now() - interval '1 day' where id = $1", [retried.id]);
   assert.equal((await worker(true)).status, 200);
   const { rows: [delivered] } = await database.query("select delivered_at, attempts from notifications where id = $1", [retried.id]);
   assert.ok(delivered.delivered_at);
@@ -869,12 +945,12 @@ try {
   for (let attempt = 0; attempt < 12; attempt++) {
     const { rows: [state] } = await database.query(
       "select count(*)::integer as sent from notifications where booking_id=$1 and event like 'job-step/%' and delivered_at is not null", [cash.id]);
-    if (state.sent === 7) break;
+    if (state.sent === 4) break;
     assert.equal((await worker(true)).status, 200);
   }
   const { rows: [sentSteps] } = await database.query(
     "select count(*)::integer as count from notifications where booking_id=$1 and event like 'job-step/%' and delivered_at is not null", [cash.id]);
-  assert.equal(sentSteps.count, 7);
+  assert.equal(sentSteps.count, 4);
   assert.ok(messages.some((message) => message.attachments?.some(
     ({ filename, content }) => filename === "pickup-photo.jpg" && content === pickup.image.replace(/\s/g, ""))));
   await customer.page.goto(base + "/customer");

@@ -77,7 +77,7 @@ function getStaff() {
   return getDb().select({
     id: users.id, email: users.email, active: users.active, hasPassword: users.passwordHash,
     priority: users.dispatchPriority, share: users.payoutBasisPoints,
-    phone: users.contractorPhone, smsConsent: users.contractorSmsConsent,
+    displayName: users.contractorDisplayName, phone: users.contractorPhone, smsConsent: users.contractorSmsConsent,
   }).from(users).where(eq(users.role, "employee")).orderBy(asc(users.email));
 }
 
@@ -163,6 +163,7 @@ async function Contractors() {
     <h3 className="mb-3 font-semibold">Add contractor</h3>
           <OperationForm operation="employee" label="Add contractor">
             <Input name="email" label="Contractor email" type="email" required />
+            <Input name="displayName" label="Customer-facing name" maxLength={100} />
             <Input name="phone" label="Contractor phone number (optional)" type="tel" autoComplete="tel" placeholder="(555) 123-4567" maxLength={32} />
             <label className="flex gap-2 text-sm"><input type="checkbox" name="smsConsent" /> Contractor agreed to receive assignment SMS notifications</label>
           </OperationForm>
@@ -172,6 +173,7 @@ async function Contractors() {
                 {employee.email} · {employee.active ? "Active" : "Inactive"} · Priority {employee.priority ?? "unset"} · {employee.share === null ? "Share unset" : employee.share / 100 + "% share"}
               </summary>
               <OperationForm operation="employee-contact" label="Save notification contact" className="mt-3">
+                <Input name="displayName" label="Customer-facing name" defaultValue={employee.displayName ?? ""} maxLength={100} />
                 <input type="hidden" name="employeeId" value={employee.id} />
                 <p className="text-sm text-muted">Assignment emails go to {employee.email}.</p>
                 <Input name="phone" label="Contractor phone number" type="tel" autoComplete="tel" defaultValue={employee.phone ?? ""} maxLength={32} />
