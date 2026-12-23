@@ -12,7 +12,8 @@ import { bookingConfig } from "./config";
 import { isSmsPhoneNumber, normalizePhoneNumber } from "./phone";
 import { paymentMethods, checkout, directPayment, stripePublishableKey } from "@/lib/integrations/payments";
 import { dispatchBookingNotifications, queueContractorAssignment, queueCustomerConfirmation } from "@/lib/integrations/notifications";
-import { smsEnabled } from "@/lib/integrations/providers";
+import { ensureBookingLink } from "./booking-links";
+import { appOrigin, smsEnabled } from "@/lib/integrations/providers";
 
 const uuid = z.uuid();
 export const coverageQuery = z.object({ zip: customerZip, serviceId: uuid });
@@ -40,6 +41,8 @@ export const bookingInput = coverageQuery.extend({
   termsAccepted: z.literal(true),
   termsUrl: z.url(),
 });
+
+export const adminBookingInput = bookingInput.extend({ termsAccepted: z.boolean(), offlinePaid: z.boolean().default(false) });
 
 export class BookingError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
@@ -82,10 +85,12 @@ export async function listWindows({ zip, serviceId }: z.infer<typeof coverageQue
   return { covered: true, windows };
 }
 
-export async function reserve(input: z.infer<typeof bookingInput>) {
+export async function reserve(input: z.infer<typeof bookingInput> | z.infer<typeof adminBookingInput>, admin?: { actorId: string; offlinePaid: boolean }) {
   const config = bookingConfig();
   const method = input.paymentMethod ?? "cash";
-  if (!config || !paymentMethods()[method]) throw new BookingError("That payment method is currently unavailable.", 503);
+  if (!config || (admin ? method === "card" && (!paymentMethods().card || !stripePublishableKey()) : !paymentMethods()[method])) throw new BookingError("That payment method is currently unavailable.", 503);
+  if (admin && (input.checkoutMode || (method === "card" && admin.offlinePaid))) throw new BookingError("Invalid admin payment selection.", 400);
+  if ((!admin || method === "cash") && !input.termsAccepted) throw new BookingError("Confirm that the customer accepted the booking terms.", 422);
   if ((input.checkoutMode === "elements" || input.checkoutMode === "intent") && (method !== "card" || !stripePublishableKey())) {
     throw new BookingError("Card payment on this page is currently unavailable. Reload the form.", 422);
   }
@@ -95,13 +100,17 @@ export async function reserve(input: z.infer<typeof bookingInput>) {
   if (input.smsConsent && !isSmsPhoneNumber(input.phone)) {
     throw new BookingError("Enter a valid 10-digit US phone number or an international number with its country code to receive SMS.", 422);
   }
-  const requestHash = createHash("sha256").update(JSON.stringify(input.tip === 0 ? { ...input, tip: undefined } : input)).digest("hex");
+  const requestHash = createHash("sha256").update(JSON.stringify({ ...(input.tip === 0 ? { ...input, tip: undefined } : input), ...(admin ? { adminCreated: true } : {}) })).digest("hex");
 
   let notifyContractor = false;
   let notifyCustomer = false;
   const booking = await getDb().transaction(async (tx) => {
-    if (staffCapacityEnabled()) await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('tidy-operations', 0))`);
+    if (admin || staffCapacityEnabled()) await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('tidy-operations', 0))`);
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${input.requestId}, 0))`);
+    if (admin) {
+      const [actor] = await tx.select({ id: users.id }).from(users).where(and(eq(users.id, admin.actorId), eq(users.role, "admin"), eq(users.active, true))).for("share");
+      if (!actor) throw new BookingError("Admin access required.", 403);
+    }
     const [prior] = await tx.select().from(bookings)
       .where(eq(bookings.requestId, input.requestId));
     if (prior) {
@@ -201,18 +210,21 @@ export async function reserve(input: z.infer<typeof bookingInput>) {
     if (total !== input.expectedTotal) throw new BookingError("The price changed. Reload the form to review it.", 409);
 
     const card = method === "card";
-    if (card && (total === 0 || window.startsAt.getTime() < Date.now() + 46 * 60_000)) {
+    if (card && (total === 0 || (!admin && window.startsAt.getTime() < Date.now() + 46 * 60_000))) {
       throw new BookingError("Card checkout requires a positive total and a later appointment. Choose another option.", 422);
     }
     const [customer] = await tx.select({ id: users.id }).from(users).where(and(
       eq(users.email, input.email), eq(users.role, "customer"), isNotNull(users.emailVerifiedAt),
     ));
+    const draft = Boolean(admin && (card || !admin.offlinePaid));
     const [created] = await tx.insert(bookings).values({
+      adminCreated: Boolean(admin), termsAcceptedAt: input.termsAccepted && !(admin && card) ? new Date() : null,
+      paidAt: admin && !card && admin.offlinePaid ? new Date() : null,
       customerId: customer?.id, employeeId, assignmentVersion: employeeId ? 1 : 0,
       paymentMethod: method,
-      paymentStatus: card ? "pending" : "due",
-      status: card ? "awaiting_payment" : "confirmed",
-      checkoutExpiresAt: card ? new Date(Date.now() + 45 * 60_000) : null,
+      paymentStatus: card ? "pending" : admin?.offlinePaid ? "paid" : "due",
+      status: card || draft ? "awaiting_payment" : "confirmed",
+      checkoutExpiresAt: card && !admin ? new Date(Date.now() + 45 * 60_000) : null,
       requestId: input.requestId, requestHash, windowId: window.id, serviceZip: input.zip,
       name: input.name, email: input.email, phone: input.phone, address: input.address, notes: input.notes,
       additionalContact: input.secondaryEmail || input.secondaryPhone || input.apartment ? {
@@ -220,7 +232,8 @@ export async function reserve(input: z.infer<typeof bookingInput>) {
       } : undefined,
       currency: config.currency, termsUrl: input.termsUrl, total, tax, transportFee, tip: input.tip, repeatMonths, lines, smsConsent: input.smsConsent,
     }).returning();
-    if (!card) {
+    if (admin) await ensureBookingLink(tx, created);
+    if (!card && !draft) {
       await queueCustomerConfirmation(tx, created);
       notifyCustomer = true;
       notifyContractor = await queueContractorAssignment(tx, created);
@@ -229,6 +242,15 @@ export async function reserve(input: z.infer<typeof bookingInput>) {
   });
 
   if (notifyCustomer || notifyContractor) dispatchBookingNotifications(booking.id, notifyContractor);
+  if (admin) {
+    const token = await getDb().transaction(async (tx) => {
+      const [locked] = await tx.select().from(bookings).where(eq(bookings.id, booking.id)).for("update");
+      return ensureBookingLink(tx, locked);
+    });
+    const origin = appOrigin()!;
+    return { id: booking.id, status: booking.status, managementUrl: origin + "/manage-booking#" + token,
+      ...(booking.paymentMethod === "card" && booking.status === "awaiting_payment" ? { paymentUrl: origin + "/pay-booking#" + token } : {}) };
+  }
   if (booking.paymentMethod === "cash") return { id: booking.id, status: booking.status };
   const payment = input.checkoutMode === "intent" ? await directPayment(booking) : await checkout(booking, input.checkoutMode ?? "hosted");
   const [current] = await getDb().select({ status: bookings.status }).from(bookings).where(eq(bookings.id, booking.id));

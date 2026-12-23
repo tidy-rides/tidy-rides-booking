@@ -5,7 +5,7 @@ import { pickupPhotoEvent } from "@/lib/booking/progress";
 import { notifications, pickupPhotos, employeePushSubscriptions } from "@/lib/db/operations";
 import { appointmentWindows, bookings, users } from "@/lib/db/schema";
 import { after } from "next/server";
-import { newManagementToken, managementDigest } from "@/lib/booking/manage-token";
+import { ensureBookingLink } from "@/lib/booking/booking-links";
 import { confirmationMessage, morningMessage, hourMessage, pickupMorning, pickupHour, progressMessage, reviewAfternoon, reviewMessage } from "@/lib/booking/customer-messages";
 import { pushPublicKey, sendAssignmentPush } from "./push";
 import { appOrigin, DeliveryError, emailEnabled, sendEmail, sendSms, smsEnabled } from "./providers";
@@ -55,8 +55,7 @@ export async function queueCustomerReminders(tx: Transaction, booking: typeof bo
 export async function queueCustomerConfirmation(tx: Transaction, booking: typeof bookings.$inferSelect) {
   const window = await appointment(tx, booking);
   const origin = appOrigin();
-  const token = newManagementToken();
-  await tx.update(bookings).set({ managementDigest: managementDigest(token) }).where(eq(bookings.id, booking.id));
+  const token = await ensureBookingLink(tx, booking);
   const link = origin ? origin + "/manage-booking#" + token : undefined;
   await queueCustomerMessage(tx, booking, "confirmed", confirmationMessage(window.startsAt, window.endsAt, link));
   await queueCustomerReminders(tx, booking);

@@ -22,7 +22,7 @@ const config: NextConfig = {
     return [
       framePolicy("/:path*", "'none'"),
       framePolicy("/embed/book", embedOrigins.join(" ") || "'none'"),
-      { source: "/manage-booking", headers: [
+      { source: "/:privatePage(manage-booking|pay-booking)", headers: [
         { key: "Cache-Control", value: "private, no-store" },
         { key: "X-Robots-Tag", value: "noindex, nofollow" },
       ] },

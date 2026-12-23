@@ -12,7 +12,7 @@ export function BookingCard({ booking, window, showContact, showPayment, childre
   return <article className="grid gap-3 border-t border-edge py-4 first:border-t-0">
     <div className="flex flex-wrap items-baseline justify-between gap-2">
       <h3 className="text-lg font-semibold">{rangeLabel(window.startsAt, window.endsAt)}</h3>
-      <span className="rounded-full bg-cream px-3 py-1 text-sm font-medium">{jobSteps[booking.jobStep - 1]?.label ?? displayStatus(booking.status)}</span>
+      <span className="rounded-full bg-cream px-3 py-1 text-sm font-medium">{jobSteps[booking.jobStep - 1]?.label ?? (booking.adminCreated && booking.status === "awaiting_payment" ? "Draft — pending payment" : displayStatus(booking.status))}</span>
     </div>
     <p className="text-sm text-muted">Reference <span className="break-all">{booking.id}</span></p>
     <ul className="grid gap-1 text-sm">
@@ -29,7 +29,7 @@ export function BookingCard({ booking, window, showContact, showPayment, childre
       {booking.notes && <p className="whitespace-pre-wrap break-words text-muted">{booking.notes}</p>}
     </div>}
     {showPayment && <div className="text-sm">
-      <p>{moneyLabel(booking.total, booking.currency)} · {displayStatus(booking.paymentMethod)} · {displayStatus(booking.paymentStatus)}</p>
+      <p>{moneyLabel(booking.total, booking.currency)} · {(booking.adminCreated && booking.paymentMethod === "cash" ? "Offline" : displayStatus(booking.paymentMethod))} · {displayStatus(booking.paymentStatus)}</p>
       {booking.transportFee !== null && <p>Transport {moneyLabel(booking.transportFee, booking.currency)} · Tip {moneyLabel(booking.tip, booking.currency)}</p>}
       {booking.paidAt && <p>Payment recorded {new Intl.DateTimeFormat("en", { dateStyle: "medium", timeZone: "UTC" }).format(booking.paidAt)}</p>}
       {booking.refundedAmount > 0 && <p>Refunded {moneyLabel(booking.refundedAmount, booking.currency)}</p>}

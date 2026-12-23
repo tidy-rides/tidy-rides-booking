@@ -420,6 +420,97 @@ try {
   await database.query("delete from appointment_windows where id=$1", [targetWindow]);
   console.log("Passed contractor contact, push access control, encrypted delivery, all assignment channels and duplicate prevention.");
 
+  // Admin-created drafts must reserve capacity without charging or notifying.
+  const manualWindow = randomUUID();
+  await database.query("insert into appointment_windows (id,zip,service_id,starts_at,ends_at,capacity) values ($1,'92626',$2,$3,$4,1)", [manualWindow, seedService.id, day(22), day(23)]);
+  const adminCreatePage = await fetch(base + "/admin?module=create-booking", { headers: { cookie: adminCookie } });
+  assert.equal(adminCreatePage.status, 200);
+  assert.match(await adminCreatePage.text(), /Create card payment link/);
+  const manualData = (method, offlinePaid = false) => ({ ...pricingBooking(1, 9000), windowId: manualWindow, paymentMethod: method, checkoutMode: undefined, offlinePaid, termsAccepted: method === "cash" });
+  const manual = (data, cookie = adminCookie) => post("/api/admin/bookings", data, cookie);
+  const regularEmployeeCookie = await auth(employee);
+  const offlineData = manualData("cash");
+  await details(await manual(offlineData, ""), 401);
+  await details(await manual(offlineData, regularEmployeeCookie), 403);
+  await details(await manual({ ...offlineData, termsAccepted: false }), 422);
+  const draftOffline = await details(await manual(offlineData), 201);
+  assert.equal(draftOffline.status, "awaiting_payment");
+  assert.equal(draftOffline.paymentUrl, undefined);
+  assert.deepEqual(await details(await manual(offlineData), 201), draftOffline);
+  const { rows: [offlineStored] } = await database.query("select status,payment_status,checkout_expires_at,admin_created from bookings where id=$1", [draftOffline.id]);
+  assert.equal(offlineStored.admin_created, true);
+  assert.equal(offlineStored.payment_status, "due");
+  assert.equal(offlineStored.checkout_expires_at, null);
+  assert.equal((await database.query("select count(*)::integer as count from notifications where booking_id=$1", [draftOffline.id])).rows[0].count, 0);
+  await details(await book({ ...manualData("cash"), termsAccepted: true }), 409);
+  const offlineToken = draftOffline.managementUrl.split("#")[1];
+  await details(await post("/api/portal", { action: "cash-received", bookingId: draftOffline.id }, regularEmployeeCookie), 403);
+  await details(await post("/api/portal", { action: "cash-received", bookingId: draftOffline.id }, adminCookie), 200);
+  const { rows: [offlinePaid] } = await database.query("select status,payment_status from bookings where id=$1", [draftOffline.id]);
+  assert.deepEqual(offlinePaid, { status: "confirmed", payment_status: "paid" });
+  const { rows: [offlineConfirmation] } = await database.query("select body from notifications where booking_id=$1 and event='confirmed'", [draftOffline.id]);
+  assert.ok(offlineConfirmation.body.includes("#" + offlineToken));
+  const adminBookingsPage = await fetch(base + "/admin?module=jobs", { headers: { cookie: adminCookie } });
+  assert.match(await adminBookingsPage.text(), new RegExp("manage-booking#" + offlineToken));
+  // If older booking token storage is missing, recover the original from the outbox.
+  await database.query("delete from booking_link_tokens where booking_id=$1", [draftOffline.id]);
+  await details(await post("/api/portal", { action: "management-link", bookingId: draftOffline.id }, adminCookie), 200);
+  assert.equal((await database.query("select token from booking_link_tokens where booking_id=$1", [draftOffline.id])).rows[0].token, offlineToken);
+  await details(await post("/api/portal", { action: "cancel", bookingId: draftOffline.id, reason: "Fixture cleanup" }, adminCookie), 200);
+
+  const cardData = manualData("card");
+  const draftCard = await details(await manual(cardData), 201);
+  assert.equal(draftCard.status, "awaiting_payment");
+  assert.match(draftCard.paymentUrl, /\/pay-booking#[A-Za-z0-9_-]{43}$/);
+  assert.ok(![...intents.values()].some(intent => intent.metadata.bookingId === draftCard.id));
+  const cardToken = draftCard.paymentUrl.split("#")[1];
+  const pay = (data) => post("/api/pay-booking", { token: cardToken, ...data });
+  const quote = await details(await pay({ action: "view" }), 200);
+  assert.equal(quote.canPay, true);
+  assert.equal(quote.total, cardData.expectedTotal);
+  assert.equal(quote.email, undefined);
+  assert.equal(quote.address, undefined);
+  assert.equal((await database.query("select terms_accepted_at from bookings where id=$1", [draftCard.id])).rows[0].terms_accepted_at, null);
+  await details(await pay({ action: "start", termsAccepted: false }), 400);
+  await details(await pay({ action: "view", token: randomBytes(32).toString("base64url") }), 404);
+  assert.equal((await fetch(base + "/pay-booking")).status, 200);
+  const started = await details(await pay({ action: "start", termsAccepted: true }), 200);
+  assert.match(started.clientSecret, /^pi_fixture_secret_/);
+  assert.deepEqual(await details(await pay({ action: "start", termsAccepted: true }), 200), started);
+  const pendingIntent = [...intents.values()].find(intent => intent.metadata.bookingId === draftCard.id);
+  assert.equal([...intents.values()].filter(intent => intent.metadata.bookingId === draftCard.id).length, 1);
+  assert.equal(pendingIntent.amount, cardData.expectedTotal);
+  assert.ok((await database.query("select terms_accepted_at from bookings where id=$1", [draftCard.id])).rows[0].terms_accepted_at);
+  assert.equal((await runWorker()).status, 200);
+  assert.equal((await details(await pay({ action: "view" }), 200)).canPay, true);
+  await details(await manual(manualData("cash")), 409);
+  await details(await post("/api/portal", { action: "cancel-draft", bookingId: draftCard.id }, adminCookie), 200);
+  assert.equal(pendingIntent.status, "canceled");
+  assert.equal((await details(await pay({ action: "view" }), 200)).canPay, false);
+  await details(await pay({ action: "start", termsAccepted: true }), 409);
+
+  // After releasing a cancelled draft, book the same slot and confirm via signed Stripe webhook.
+  const paidDraft = await details(await manual(manualData("card")), 201);
+  const paidToken = paidDraft.paymentUrl.split("#")[1];
+  await details(await post("/api/pay-booking", { action: "start", token: paidToken, termsAccepted: true }), 200);
+  const paidIntent = [...intents.values()].find(intent => intent.metadata.bookingId === paidDraft.id);
+  paidIntent.status = "succeeded";
+  paidIntent.amount_received = paidIntent.amount;
+  assert.equal((await webhook("payment_intent.succeeded", paidIntent)).status, 200);
+  assert.equal((await webhook("payment_intent.succeeded", paidIntent)).status, 200);
+  assert.equal((await details(await post("/api/pay-booking", { action: "view", token: paidToken }), 200)).status, "confirmed");
+  const { rows: paidMessages } = await database.query("select body from notifications where booking_id=$1 and event='confirmed'", [paidDraft.id]);
+  assert.equal(paidMessages.length, 1);
+  assert.ok(paidMessages[0].body.includes(paidDraft.managementUrl));
+  await details(await post("/api/portal", { action: "cancel-draft", bookingId: paidDraft.id }, adminCookie), 409);
+  await details(await post("/api/portal", { action: "cancel", bookingId: paidDraft.id, reason: "Fixture cleanup" }, adminCookie), 200);
+  const paidOfflineImmediately = await details(await manual(manualData("cash", true)), 201);
+  assert.equal(paidOfflineImmediately.status, "confirmed");
+  await database.query("delete from notifications where booking_id in (select id from bookings where window_id=$1)", [manualWindow]);
+  await database.query("delete from bookings where window_id=$1", [manualWindow]);
+  await database.query("delete from appointment_windows where id=$1", [manualWindow]);
+  console.log("Passed admin role isolation, draft capacity holds, offline confirmation, private link recovery, repeat payment, safe cancellation and Stripe confirmation.");
+
   // Remove only isolated pricing test records so the original scenarios retain their assumptions.
   await database.query("delete from bookings where window_id=$1", [newWindow]);
   await database.query("delete from appointment_windows where id=$1", [newWindow]);
@@ -628,6 +719,16 @@ try {
 
   const customer = await signIn(email);
   const operator = await signIn(adminEmail);
+  const createPage = await operator.context.newPage();
+  await createPage.goto(base + "/admin?module=create-booking");
+  await createPage.getByRole("radio", { name: "Create card payment link" }).waitFor();
+  await createPage.getByRole("radio", { name: "Offline payment" }).check();
+  await createPage.getByText("Payment already received (confirm booking now)", { exact: false }).waitFor();
+  await createPage.getByRole("checkbox", { name: /I accept the booking terms/ }).waitFor();
+  await createPage.getByRole("radio", { name: "Create card payment link" }).check();
+  assert.equal(await createPage.getByRole("checkbox", { name: /I accept the booking terms/ }).count(), 0);
+  await createPage.close();
+
   const staff = await signIn(employeeEmail);
   const pwaPage = await staff.context.newPage();
   await pwaPage.goto(base + "/employee/install");
@@ -1069,6 +1170,13 @@ try {
   assert.equal(await cardOnly.getByText("Cash on Pickup", { exact: true }).count(), 0);
   assert.equal(await cardOnly.getByRole("button", { name: "Continue to payment" }).count(), 0);
   await details(await book({ ...card, requestId: randomUUID(), paymentMethod: "cash" }), 503);
+  // Client-facing cash remains disabled; staff can still record a manual offline draft.
+  const cardOnlyWindow = randomUUID();
+  await database.query("insert into appointment_windows (id,zip,service_id,starts_at,ends_at,capacity) values ($1,'92626',$2,$3,$4,1)", [cardOnlyWindow, service, day(25), day(26)]);
+  const manualInCardOnly = await details(await manual({ ...card, requestId: randomUUID(), windowId: cardOnlyWindow, paymentMethod: "cash", offlinePaid: false, smsConsent: false }), 201);
+  assert.equal(manualInCardOnly.status, "awaiting_payment");
+  await details(await post("/api/portal", { action: "cancel-draft", bookingId: manualInCardOnly.id }, adminCookie), 200);
+
   assert.equal(await cardOnly.getByLabel("Send booking updates by SMS.", { exact: false }).count(), 0);
   const unavailableSms = await details(await book({ ...card, requestId: randomUUID(), phone: "+15550000000", smsConsent: true }), 503);
   assert.match(unavailableSms.error, /SMS notifications are currently unavailable/);

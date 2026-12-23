@@ -8,12 +8,13 @@ import { appointmentWindows, bookings, catalog, catalogItemExtras, serviceAreas,
 import { maxTip } from "@/lib/booking/price";
 import { jobSteps, pickupPhotoMaxBytes, pickupPhotoStep } from "@/lib/booking/progress";
 import { changes, contractorZips, pickupPhotos, shifts, employeePushSubscriptions } from "@/lib/db/operations";
-import { dispatchBookingNotifications, queueContractorAssignment, queueNotification, queueCustomerProgress, queueCustomerReminders } from "@/lib/integrations/notifications";
-import { stripeClient } from "@/lib/integrations/payments";
+import { dispatchBookingNotifications, queueContractorAssignment, queueNotification, queueCustomerProgress, queueCustomerReminders, queueCustomerConfirmation } from "@/lib/integrations/notifications";
+import { cancelAdminDraftPayment, DraftPaymentError, stripeClient } from "@/lib/integrations/payments";
 import { allUsZipsEnabled, customerZip, nationwideWindowZip, windowMatchesZip } from "@/lib/booking/coverage";
 import { staffCapacityEnabled, staffForWindow } from "@/lib/booking/staffing";
 import { nextCleaning } from "@/lib/booking/recurrence";
 import { appOrigin } from "@/lib/integrations/providers";
+import { ensureBookingLink } from "@/lib/booking/booking-links";
 import { managementDigest, managementLinkActive } from "@/lib/booking/manage-token";
 import { businessTime } from "./time";
 import { normalizePhoneNumber, isSmsPhoneNumber } from "@/lib/booking/phone";
@@ -79,6 +80,8 @@ const schemas = z.discriminatedUnion("action", [
   z.object({ action: z.literal("assign"), bookingId: uuid, employeeId: uuid.or(z.literal("")) }),
   z.object({ action: z.literal("progress"), bookingId: uuid, step: z.coerce.number().int().min(1).max(jobSteps.length), photo: z.string().max(4 * Math.ceil(pickupPhotoMaxBytes / 3)).optional() }),
   z.object({ action: z.literal("cash-received"), bookingId: uuid }),
+  z.object({ action: z.literal("cancel-draft"), bookingId: uuid }),
+  z.object({ action: z.literal("management-link"), bookingId: uuid }),
   z.object({ action: z.literal("cancel"), bookingId: uuid, reason: z.string().trim().min(1).max(500) }),
   z.object({ action: z.literal("refund"), bookingId: uuid }),
   z.object({ action: z.literal("change"), bookingId: uuid, windowId: uuid.or(z.literal("")), reason: z.string().trim().min(1).max(500) }),
@@ -89,7 +92,7 @@ export class PortalError extends Error {
 }
 
 type User = typeof users.$inferSelect;
-const adminActions = new Set(["catalog", "item-extras", "window", "window-settings", "employee", "employee-contact", "employee-password", "employee-state", "employee-settings", "shift", "remove-shift", "assign", "cash-received", "cancel", "refund", "decision"]);
+const adminActions = new Set(["catalog", "item-extras", "window", "window-settings", "employee", "employee-contact", "employee-password", "employee-state", "employee-settings", "shift", "remove-shift", "assign", "cash-received", "cancel-draft", "management-link", "cancel", "refund", "decision"]);
 
 const employeeActions = new Set(["my-notifications", "update-shift", "add-availability", "withdraw-shift", "progress", "add-contractor-zips", "remove-contractor-zip"]);
 
@@ -99,7 +102,7 @@ function ownedBy(user: User) {
 }
 
 export function portalBookings(user: User, limit = 50, offset = 0) {
-  const filter = user.role === "employee" ? eq(bookings.employeeId, user.id)
+  const filter = user.role === "employee" ? and(eq(bookings.employeeId, user.id), ne(bookings.status, "awaiting_payment"))
     : user.role === "customer" ? ownedBy(user) : undefined;
   return getDb().select({ booking: bookings, window: appointmentWindows }).from(bookings)
     .innerJoin(appointmentWindows, eq(bookings.windowId, appointmentWindows.id)).where(filter)
@@ -380,13 +383,37 @@ export async function applyOperation(user: User, raw: unknown) {
         break;
       }
       case "cash-received": {
-        const [updated] = await db.update(bookings).set({ paymentStatus: "paid", paidAt: new Date() }).where(and(
-          eq(bookings.id, input.bookingId), eq(bookings.paymentMethod, "cash"), eq(bookings.paymentStatus, "due"),
-          ne(bookings.status, "cancelled"),
-        )).returning();
-        if (!updated) throw new PortalError("This booking has no outstanding cash payment.");
-        await queueNotification(tx, updated, "cash_received", "We recorded your cash payment.");
+        const [booking] = await db.select().from(bookings).where(and(
+          eq(bookings.id, input.bookingId), eq(bookings.paymentMethod, "cash"), eq(bookings.paymentStatus, "due"), ne(bookings.status, "cancelled"),
+        )).for("update");
+        if (!booking) throw new PortalError("This booking has no outstanding offline payment.");
+        const draft = booking.adminCreated && booking.status === "awaiting_payment";
+        if (draft) {
+          const [window] = await db.select().from(appointmentWindows).where(eq(appointmentWindows.id, booking.windowId));
+          if (window.startsAt <= new Date()) throw new PortalError("The appointment has already started. Cancel the draft and create a new booking.");
+        }
+        const [updated] = await db.update(bookings).set({ paymentStatus: "paid", paidAt: new Date(), ...(draft ? { status: "confirmed" as const } : {}) })
+          .where(eq(bookings.id, booking.id)).returning();
+        if (draft) {
+          await queueCustomerConfirmation(tx, updated);
+          if (await queueContractorAssignment(tx, updated)) assignmentToNotify = updated.id;
+        } else await queueNotification(tx, updated, "cash_received", "We recorded your cash payment.");
         customerToNotify = updated.id;
+        break;
+      }
+      case "cancel-draft": {
+        const [booking] = await db.select().from(bookings).where(and(eq(bookings.id, input.bookingId), eq(bookings.adminCreated, true), eq(bookings.status, "awaiting_payment"))).for("update");
+        if (!booking) throw new PortalError("This draft is no longer awaiting payment.");
+        try { await cancelAdminDraftPayment(tx, booking); } catch (error) {
+          throw new PortalError(error instanceof DraftPaymentError ? error.message : "Unable to safely cancel the Stripe payment. The reservation remains held.");
+        }
+        await db.update(bookings).set({ status: "cancelled", employeeId: null, paymentStatus: "expired" }).where(eq(bookings.id, booking.id));
+        break;
+      }
+      case "management-link": {
+        const [booking] = await db.select().from(bookings).where(eq(bookings.id, input.bookingId)).for("update");
+        if (!booking) throw new PortalError("Booking not found.", 404);
+        await ensureBookingLink(tx, booking);
         break;
       }
       case "cancel": {

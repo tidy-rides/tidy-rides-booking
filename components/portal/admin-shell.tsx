@@ -4,6 +4,7 @@ import { ModuleShell } from "./module-shell";
 const modules = [
   ["dashboard", "Dashboard"],
   ["jobs", "Bookings"],
+  ["create-booking", "Create booking"],
   ["requests", "Change requests"],
   ["contractors", "Contractors"],
   ["schedule", "Shift calendar"],

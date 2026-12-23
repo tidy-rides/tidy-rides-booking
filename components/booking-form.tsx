@@ -7,6 +7,7 @@ import { itemTotal, maxTip, taxFor } from "@/lib/booking/price";
 import { BookingTermsDialog } from "./booking-terms-dialog";
 import { BookingCalendar } from "./booking-calendar";
 import { BookingIcon } from "./booking-icons";
+import { PrivateLink } from "./portal/private-link";
 import { Button } from "./ui/button";
 import { Elements, PaymentElement, useElements, useStripe } from "@stripe/react-stripe-js";
 import { loadStripe } from "@stripe/stripe-js/pure";
@@ -47,6 +48,7 @@ type BookingFormProps = {
   extraAssignments: { itemId: string; extraId: string }[];
   methods: { cash: boolean; card: boolean };
   smsAvailable: boolean;
+  admin?: boolean;
   stripeKey?: string;
   config: { currency: string; scale: number; timeZone: string; termsUrl: string; useTermsDialog: boolean; taxBasisPoints: number };
 };
@@ -70,7 +72,7 @@ export function BookingForm(props: BookingFormProps) {
   return <Elements stripe={stripe} options={options}><BookingFields {...props} stripeLoadFailed={stripeLoadFailed} initialAmount={initialAmount} /></Elements>;
 }
 
-function BookingFields({ catalog, extraAssignments, config, methods, smsAvailable, stripeKey, stripeLoadFailed, initialAmount }: BookingFormProps & { stripeLoadFailed: boolean; initialAmount: number }) {
+function BookingFields({ catalog, extraAssignments, config, methods, smsAvailable, admin = false, stripeKey, stripeLoadFailed, initialAmount }: BookingFormProps & { stripeLoadFailed: boolean; initialAmount: number }) {
   const stripe = useStripe();
   const elements = useElements();
   const service = catalog.find((row) => row.kind === "service")!;
@@ -95,6 +97,8 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
   const [requestId, setRequestId] = useState<string>();
   const [reference, setReference] = useState<string>();
   const [paymentMethod, setPaymentMethod] = useState<"cash" | "card">(methods.card ? "card" : "cash");
+  const [offlinePaid, setOfflinePaid] = useState(false);
+  const [adminResult, setAdminResult] = useState<{ id: string; status: string; paymentUrl?: string; managementUrl: string }>();
   const [checkoutUrl, setCheckoutUrl] = useState<string>();
   const [paymentIntentSecret, setPaymentIntentSecret] = useState<string>();
   const [cardComplete, setCardComplete] = useState(false);
@@ -104,7 +108,8 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
   const requestBody = useRef<string | undefined>(undefined);
   const [paymentSubmitted, setPaymentSubmitted] = useState(false);
   const submittingRef = useRef(false);
-  const inlinePayment = paymentMethod === "card" && Boolean(stripeKey);
+  const inlinePayment = !admin && paymentMethod === "card" && Boolean(stripeKey);
+  const needsTerms = !admin || paymentMethod === "cash";
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -179,7 +184,7 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
       setError("Enter each required make and model and a valid tip amount.");
       return;
     }
-    if (!paymentIntentSecret && !fields.has("terms")) {
+    if (!paymentIntentSecret && needsTerms && !fields.has("terms")) {
       setError("Accept the booking terms before submitting.");
       return;
     }
@@ -204,10 +209,11 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
           email: fields.get("email"), phone: normalizePhoneNumber(String(fields.get("phone") ?? "")), address: fields.get("address"),
           secondaryEmail: fields.get("secondaryEmail") || undefined, secondaryPhone: normalizePhoneNumber(String(fields.get("secondaryPhone") ?? "")) || undefined,
           apartment: fields.get("apartment") || undefined, notes: fields.get("notes"), smsConsent: fields.has("sms"),
-          termsAccepted: fields.has("terms"), termsUrl: config.termsUrl,
+          termsAccepted: needsTerms && fields.has("terms"), termsUrl: config.termsUrl,
+          ...(admin ? { offlinePaid: paymentMethod === "cash" && offlinePaid } : {}),
         });
         requestBody.current = body;
-        const response = await fetch("/api/bookings", {
+        const response = await fetch(admin ? "/api/admin/bookings" : "/api/bookings", {
           method: "POST", headers: { "Content-Type": "application/json" }, body,
         });
         const result = await response.json();
@@ -215,6 +221,7 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
           if (response.status < 500) setRequestId(undefined);
           throw new Error(result.error);
         }
+        if (admin) { setAdminResult(result); return; }
         setReference(result.id);
         setCheckoutUrl(result.checkoutUrl ?? undefined);
         if (result.paymentPending) { setPaymentSubmitted(true); return; }
@@ -244,6 +251,16 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
       setSubmitting(false);
     }
   }
+
+  if (adminResult) return <section className="grid gap-4 rounded-xl border border-edge bg-white p-6">
+    <h2 className="text-xl font-semibold">{adminResult.status === "confirmed" ? "Booking confirmed" : "Draft saved — appointment reserved"}</h2>
+    <p>{selectedWindow && labelWindow(selectedWindow)} · {formatPrice(total)}</p>
+    <p className="break-all text-sm">Reference: {adminResult.id}</p>
+    {adminResult.paymentUrl && <PrivateLink url={adminResult.paymentUrl} label="Customer payment link" />}
+    <PrivateLink url={adminResult.managementUrl} label="Customer reschedule / cancel link" />
+    <p className="text-sm text-muted">Share these private links only with the customer.</p>
+    <div className="flex flex-wrap gap-4"><a className="underline" href="/admin?module=jobs">View bookings</a><a className="underline" href="/admin?module=create-booking">Create another booking</a></div>
+  </section>;
 
   if (checkoutUrl) return <section className="rounded-xl border border-edge bg-white p-6">
     <h2 className="text-xl font-semibold">Complete your payment</h2>
@@ -369,7 +386,7 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
               onBlur={field.type === "tel" ? (event) => { event.currentTarget.value = normalizePhoneNumber(event.currentTarget.value); } : undefined} />
           </label>)}
         </div>
-        {smsAvailable && <label className="booking-check"><input type="checkbox" name="sms" /> Send booking updates by SMS. US numbers automatically use +1; include a country code for other countries. Message frequency varies; message and data rates may apply. Reply STOP to opt out or HELP for help.</label>}
+        {smsAvailable && <label className="booking-check"><input type="checkbox" name="sms" /> {admin ? "Customer has consented to receive booking updates by SMS." : "Send booking updates by SMS."} US numbers automatically use +1; include a country code for other countries. Message frequency varies; message and data rates may apply. Reply STOP to opt out or HELP for help.</label>}
         <div className="booking-address">
           <label>Pickup and delivery address<input name="address" required maxLength={500} autoComplete="street-address" placeholder="Type address" className="booking-input" /></label>
           <label>Apt / Suite<input name="apartment" maxLength={80} autoComplete="address-line2" placeholder="#" className="booking-input" /></label>
@@ -402,9 +419,9 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
         {methods.card && methods.cash && <fieldset className="booking-locked-details" disabled={submitting || Boolean(paymentIntentSecret)}>
           <div className="booking-payment">
             <label className="booking-check"><input type="radio" name="payment" checked={paymentMethod === "card"}
-              onChange={() => setPaymentMethod("card")} /> New credit card</label>
+              onChange={() => setPaymentMethod("card")} /> {admin ? "Create card payment link" : "New credit card"}</label>
             <label className="booking-check"><input type="radio" name="payment" checked={paymentMethod === "cash"}
-              onChange={() => { setPaymentMethod("cash"); setCardComplete(false); setCardReady(false); }} /> Cash on Pickup</label>
+              onChange={() => { setPaymentMethod("cash"); setCardComplete(false); setCardReady(false); }} /> {admin ? "Offline payment" : "Cash on Pickup"}</label>
           </div>
         </fieldset>}
         {inlinePayment && <>
@@ -414,14 +431,16 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
             onLoadError={() => { setCardReady(false); setCardLoadError(true); }} />
           {paymentIntentSecret && <p>Your appointment is temporarily reserved. You can retry your payment here.</p>}
         </>}
-        <fieldset className="booking-locked-details" disabled={submitting || Boolean(paymentIntentSecret)}>
+        {admin && paymentMethod === "cash" && <label className="booking-check"><input type="checkbox" checked={offlinePaid} onChange={(event) => setOfflinePaid(event.target.checked)} /> Payment already received (confirm booking now)</label>}
+        {needsTerms && <fieldset className="booking-locked-details" disabled={submitting || Boolean(paymentIntentSecret)}>
+          {admin && <p className="text-sm">Confirm that the customer has accepted the booking terms.</p>}
           <BookingTermsDialog url={config.termsUrl} builtIn={config.useTermsDialog} accepted={acceptedTerms}
             onChange={(value) => { setAcceptedTerms(value); setError(""); }} />
-        </fieldset>
-        {!inlinePayment && <p>{paymentMethod === "cash" ? "Pay in cash when we pick up your items." : "Complete payment securely through Stripe Checkout in a new tab."}</p>}
-        <Button type="submit" className="booking-submit" disabled={!selectedWindow || !items.length || submitting || !acceptedTerms ||
+        </fieldset>}
+        {admin ? <p>{paymentMethod === "card" ? "Reserve the slot and share the payment link. The customer accepts the terms and pays online." : offlinePaid ? "Confirm booking and record offline payment." : "Save a draft and reserve the slot until you record payment or cancel it."}</p> : !inlinePayment && <p>{paymentMethod === "cash" ? "Pay in cash when we pick up your items." : "Complete payment securely through Stripe Checkout in a new tab."}</p>}
+        <Button type="submit" className="booking-submit" disabled={!selectedWindow || !items.length || submitting || (needsTerms && !acceptedTerms) ||
           (inlinePayment && (!stripe || !cardComplete || !cardReady))}>
-          {submitting ? "Processing…" : inlinePayment ? "Book and pay " + formatPrice(total) : "Save Booking"}
+          {submitting ? "Processing…" : admin ? (paymentMethod === "cash" && offlinePaid ? "Confirm booking" : "Save draft booking") : inlinePayment ? "Book and pay " + formatPrice(total) : "Save Booking"}
         </Button>
         {error && <p role="alert" className="booking-error">{error}</p>}
         </>}

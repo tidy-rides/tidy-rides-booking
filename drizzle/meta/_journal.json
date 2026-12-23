@@ -99,6 +99,13 @@
       "when": 1797987955541,
       "tag": "0013_slimy_night_nurse",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1797989483393,
+      "tag": "0014_massive_golden_guardian",
+      "breakpoints": true
     }
   ]
 }

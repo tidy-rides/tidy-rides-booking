@@ -4,6 +4,12 @@ import { appointmentWindows, bookings, users } from "./schema";
 
 const bytea = customType<{ data: Buffer }>({ dataType: () => "bytea" });
 
+// Private capability storage, queried only by authorized admin views and notification generation.
+export const bookingLinkTokens = pgTable("booking_link_tokens", {
+  bookingId: uuid("booking_id").primaryKey().references(() => bookings.id, { onDelete: "cascade" }),
+  token: text().notNull().unique(),
+});
+
 export const pickupPhotos = pgTable("pickup_photos", {
   bookingId: uuid("booking_id").primaryKey().references(() => bookings.id, { onDelete: "cascade" }),
   jpeg: bytea("jpeg").notNull(),
