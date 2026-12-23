@@ -1,0 +1,16 @@
+{
+  "id": "/employee",
+  "name": "Tidy Rides Employee",
+  "short_name": "Tidy Rides",
+  "description": "Manage assigned cleaning jobs, availability and service areas.",
+  "start_url": "/employee/login",
+  "scope": "/employee",
+  "display": "standalone",
+  "background_color": "#fbfaf6",
+  "theme_color": "#2f6b4f",
+  "icons": [
+    { "src": "/employee-app/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/employee-app/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/employee-app/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

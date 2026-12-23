@@ -102,7 +102,7 @@ export async function currentUser() {
 
 export async function requireRole(role: typeof users.$inferSelect.role) {
   const user = await currentUser();
-  if (!user) redirect("/sign-in");
+  if (!user) redirect(role === "employee" ? "/employee/login" : "/sign-in");
   if (user.role !== role) redirect("/" + user.role);
   return user;
 }

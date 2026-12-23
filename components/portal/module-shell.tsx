@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
-import { logout } from "@/app/sign-in/actions";
+import { logoutEmployee } from "@/app/employee/login/actions";
 import { Button } from "@/components/ui/button";
 
 export function ModuleShell({ selected, email, children, modules, base, label }: {
@@ -13,7 +13,7 @@ export function ModuleShell({ selected, email, children, modules, base, label }:
       <Link href={base} className="font-serif text-2xl font-semibold">Tidy Rides</Link>
       <div className="flex flex-wrap items-center gap-3 sm:gap-5">
         <span className="break-all text-sm text-muted">{email}</span>
-        <form action={logout}><Button type="submit" className="border border-edge bg-white text-ink hover:bg-cream">Sign out</Button></form>
+        <form action={logoutEmployee}><Button type="submit" className="border border-edge bg-white text-ink hover:bg-cream">Sign out</Button></form>
       </div>
     </header>
     <div className="mx-auto grid max-w-[100rem] md:grid-cols-[14rem_minmax(0,1fr)]">
@@ -25,6 +25,7 @@ export function ModuleShell({ selected, email, children, modules, base, label }:
               (current[0] === id ? "bg-ink text-white" : "text-muted hover:bg-cream hover:text-ink")}>
             {label}
           </Link>)}
+          <Link href="/employee/install" prefetch={false} className="flex min-h-11 items-center rounded-lg px-2.5 py-2 text-sm font-medium text-muted hover:bg-cream hover:text-ink">Install employee app</Link>
         </nav>
       </aside>
       <main className="min-w-0 p-4 sm:p-7 lg:p-9">

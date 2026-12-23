@@ -32,3 +32,7 @@ See [architecture](docs/architecture.md) and the [implementation roadmap](docs/r
 ### Admin password sign-in
 
 Set ADMIN_PASSWORD_EMAIL to a provisioned admin address and ADMIN_PASSWORD_HASH to a 16-byte hex salt, a colon, and a 64-byte hex digest produced by Node scrypt with that salt as a string. Keep the hash in the server environment. Open /admin/login to sign in. Staff and customer email-link sign-in is available separately.
+
+## Employee app (PWA)
+
+Share `/employee/install` with contractors; `#android` and `#ios` link to the respective installation instructions. Android Chrome can show an install prompt when available; on iPhone/iPad use Safari's Share → Add to Home Screen (enable Open as Web App when offered). Installation requires HTTPS or a localhost development environment. No app store release is needed. The installed app starts at the employee login and uses the existing role protections and camera/photo inputs. It requires a network connection for account and job operations; its scoped service worker displays an offline notice, never caches customer or employee records and never queues writes. Existing email-link sign-in remains available as a browser flow; employee password sign-in stays inside the installed app.

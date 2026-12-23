@@ -22,6 +22,10 @@ const config: NextConfig = {
     return [
       framePolicy("/:path*", "'none'"),
       framePolicy("/embed/book", embedOrigins.join(" ") || "'none'"),
+      { source: "/employee-sw.js", headers: [
+        { key: "Cache-Control", value: "no-cache, no-store, must-revalidate" },
+        { key: "Content-Type", value: "application/javascript; charset=utf-8" },
+      ] },
     ];
   },
 };
