@@ -30,3 +30,11 @@ ORDER BY 1, 2, 3, 4;
 ```
 
 Do not blindly requeue failed messages: SMS acceptance may be uncertain and customers could receive duplicates. For accepted rows check Resend/Quo delivery logs, which track actual provider outcomes.
+
+### Catalog, transport and tip rollout (migration 0011)
+
+Back up the production database (or create a Neon branch) before the approved rollout. Apply the versioned Drizzle migrations with a trusted production connection, coordinate the deployment in the same maintenance window, and refresh any open booking forms. This migration deactivates previous item/extra offerings, seeds the six requested item types and their per-item biohazard extra, and updates the existing Pickup & Delivery service to $40 without replacing its appointment-window IDs. Booking line snapshots and previously accepted terms remain intact. Do not apply the migration to production before deployment approval.
+
+Admin → Catalog and pricing: edit an item's base price, maximum quantity and exact quantity-total tiers (e.g. 2=155). Quantities without a tier use the regular unit price. Edit Pickup & Delivery for the transport fee and tip presets. The default presets are $10/$15/$20; custom and no tip are always available. For new bookings, contractor reports calculate the percentage share on cleaning/extras before tax and add the entire transport fee and tip; no automatic Stripe Connect transfer is initiated. The existing tax rate applies to service and extras, not voluntary tips. Historical bookings retain their previous payout calculation. The new modal points to /booking-terms/v2; remove any BOOKING_TERMS_URL override if the built-in terms should be used. The old /booking-terms/v1 document remains available.
+
+To run the pricing and migration API regression checks without Chromium, run `TEST_PRICING_ONLY=1 node tests/platform.mjs`. The production workflow always runs the full suite.

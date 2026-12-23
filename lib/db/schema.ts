@@ -22,6 +22,8 @@ export const users = pgTable("users", {
   check("employee_payout_rate_valid", sql`${t.payoutBasisPoints} between 0 and 10000`),
 ]);
 
+export type QuantityPrice = { quantity: number; total: number };
+
 export const catalog = pgTable("catalog", {
   id: uuid().defaultRandom().primaryKey(),
   kind: catalogKind().notNull(),
@@ -31,6 +33,9 @@ export const catalog = pgTable("catalog", {
   active: boolean().notNull().default(true),
   repeatMonths: integer("repeat_months").notNull().default(0),
   sortOrder: integer("sort_order").notNull().default(0),
+  quantityPrices: jsonb("quantity_prices").$type<QuantityPrice[]>().notNull().default([]),
+  requiresMakeModel: boolean("requires_make_model").notNull().default(false),
+  tipPresets: jsonb("tip_presets").$type<number[]>().notNull().default([1000, 1500, 2000]),
 }, (table) => [
   check("catalog_price_nonnegative", sql`${table.price} >= 0`),
   check("catalog_repeat_months", sql`${table.repeatMonths} between 0 and 120 and (${table.kind} = 'frequency' or ${table.repeatMonths} = 0)`),
@@ -69,6 +74,8 @@ export type BookingLine = {
   name: string;
   quantity: number;
   unitPrice: number;
+  lineTotal?: number;
+  makeModels?: string[];
   attachedTo?: { itemId: string; itemName: string; unit: number };
 };
 
@@ -90,6 +97,8 @@ export const bookings = pgTable("bookings", {
   currency: char({ length: 3 }).notNull(),
   total: integer().notNull(),
   tax: integer().notNull().default(0),
+  transportFee: integer("transport_fee"),
+  tip: integer().notNull().default(0),
   repeatMonths: integer("repeat_months").notNull().default(0),
   nextCleaningAt: timestamp("next_cleaning_at", { withTimezone: true }),
   paymentMethod: paymentMethod("payment_method").notNull().default("cash"),
@@ -111,5 +120,6 @@ export const bookings = pgTable("bookings", {
   index("booking_window_status").on(table.windowId, table.status),
   index("booking_customer").on(table.customerId),
   index("booking_employee").on(table.employeeId),
+  check("booking_transport_tip_valid", sql`coalesce(${table.transportFee}, 0) >= 0 and ${table.tip} >= 0 and coalesce(${table.transportFee}, 0) + ${table.tip} <= ${table.total}`),
   check("booking_total_nonnegative", sql`${table.total} >= 0`),
 ]);

@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { catalog as catalogTable } from "@/lib/db/schema";
 import { normalizePhoneNumber } from "@/lib/booking/phone";
-import { taxFor } from "@/lib/booking/price";
+import { itemTotal, maxTip, taxFor } from "@/lib/booking/price";
 import { BookingTermsDialog } from "./booking-terms-dialog";
 import { BookingCalendar } from "./booking-calendar";
 import { BookingIcon } from "./booking-icons";
@@ -12,11 +12,24 @@ import { Elements, PaymentElement, useElements, useStripe } from "@stripe/react-
 import { loadStripe } from "@stripe/stripe-js/pure";
 
 type Catalog = readonly (typeof catalogTable.$inferSelect)[];
+type ItemUnit = { extras: string[]; makeModel: string };
 type Window = { id: string; startsAt: string; endsAt: string };
 const itemIcons: Record<string, string> = {
   "Infant Car Seat": "seat", "Convertible Car Seat": "seat", "Booster Seat": "seat",
+  "Doona": "stroller", "Single Stroller": "stroller", "Double Stroller": "stroller", "Stroller Bassinet": "stroller",
   "Stroller": "stroller", "Car Seat Base": "base", "Travel System": "stroller",
 };
+function MakeModelHelp() {
+  const [open, setOpen] = useState(false);
+  return <span className="relative inline-flex group">
+    <button type="button" aria-label="Why we ask for make and model" aria-expanded={open}
+      onClick={() => setOpen((value) => !value)} onKeyDown={(event) => { if (event.key === "Escape") setOpen(false); }}
+      className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-edge text-sm font-semibold">?</button>
+    <span role="tooltip" className={(open ? "block" : "hidden group-hover:block group-focus-within:block") + " absolute right-0 top-full z-10 mt-1 w-60 rounded-lg border border-edge bg-white p-3 text-xs font-normal shadow-lg"}>
+      We ask to ensure that we clean your car seat in line with the safety protocols of the manufacturer
+    </span>
+  </span>;
+}
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return <section className="booking-section"><h2>{title}</h2>{children}</section>;
 }
@@ -73,7 +86,12 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
   const [covered, setCovered] = useState(false);
   const [checkedKey, setCheckedKey] = useState("");
   const [checking, setChecking] = useState(false);
-  const [itemUnits, setItemUnits] = useState<Record<string, string[][]>>({});
+  const [itemUnits, setItemUnits] = useState<Record<string, ItemUnit[]>>({});
+  const [tipChoice, setTipChoice] = useState<number | "custom">(0);
+  const [customTip, setCustomTip] = useState("");
+  const rawTip = Number(customTip) * config.scale;
+  const validCustomTip = customTip.trim() !== "" && Number.isFinite(rawTip) && rawTip >= 0 && rawTip <= maxTip && Math.abs(rawTip - Math.round(rawTip)) < 1e-6;
+  const tip = tipChoice === "custom" ? (validCustomTip ? Math.round(rawTip) : 0) : tipChoice;
   const [requestId, setRequestId] = useState<string>();
   const [reference, setReference] = useState<string>();
   const [paymentMethod, setPaymentMethod] = useState<"cash" | "card">(methods.card ? "card" : "cash");
@@ -97,15 +115,17 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
   const availableDays = [...new Set(visibleWindows.map(dateKey))];
   const selectedWindow = visibleWindows.find((window) => window.id === windowId);
   const items = catalog.filter((row) => row.kind === "item" && itemUnits[row.id]?.length)
-    .map((row) => ({ id: row.id, name: row.name, price: row.price, quantity: itemUnits[row.id].length, unitExtras: itemUnits[row.id] }));
+    .map((row) => ({ id: row.id, name: row.name, price: row.price, quantity: itemUnits[row.id].length, requiresMakeModel: row.requiresMakeModel,
+      total: itemTotal(row.price, itemUnits[row.id].length, row.quantityPrices),
+      units: itemUnits[row.id], unitExtras: itemUnits[row.id].map((unit) => unit.extras) }));
   const attachedExtras = items.flatMap((item) => item.unitExtras.flatMap((ids, index) => ids.map((id) => ({
     extra: catalogById.get(id)!,
     item: item.name + (item.quantity > 1 ? " " + (index + 1) : ""),
   }))));
-  const subtotal = service.price + items.reduce((sum, item) => sum + item.price * item.quantity, 0)
+  const subtotal = service.price + items.reduce((sum, item) => sum + item.total, 0)
     + attachedExtras.reduce((sum, { extra }) => sum + extra.price, 0);
   const tax = taxFor(subtotal, config.taxBasisPoints);
-  const total = subtotal + tax;
+  const total = subtotal + tax + tip;
   const elementsAmount = items.length && total > 0 ? total : initialAmount;
   useEffect(() => {
     if (elements && elementsAmount !== lastElementsAmount.current) {
@@ -154,6 +174,11 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
     event.preventDefault();
     if (!selectedWindow || submittingRef.current || paymentSubmitted || !items.length) return;
     const fields = new FormData(event.currentTarget);
+    if (!paymentIntentSecret && (items.some((item) => item.requiresMakeModel && item.units.some((unit) => !unit.makeModel.trim())) ||
+      (tipChoice === "custom" && !validCustomTip))) {
+      setError("Enter each required make and model and a valid tip amount.");
+      return;
+    }
     if (!paymentIntentSecret && !fields.has("terms")) {
       setError("Accept the booking terms before submitting.");
       return;
@@ -173,7 +198,8 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
       if (!secret) {
         const body = JSON.stringify({
           requestId: id, paymentMethod, checkoutMode: inlinePayment ? "intent" : undefined, zip, serviceId, windowId, expectedTotal: total,
-          items: items.map(({ id, quantity, unitExtras }) => ({ id, quantity, unitExtras })),
+          tip, items: items.map(({ id, quantity, unitExtras, requiresMakeModel, units }) => ({ id, quantity, unitExtras,
+            makeModels: requiresMakeModel ? units.map((unit) => unit.makeModel.trim()) : undefined })),
           name: [fields.get("firstName"), fields.get("lastName")].map((value) => String(value ?? "").trim()).filter(Boolean).join(" "),
           email: fields.get("email"), phone: normalizePhoneNumber(String(fields.get("phone") ?? "")), address: fields.get("address"),
           secondaryEmail: fields.get("secondaryEmail") || undefined, secondaryPhone: normalizePhoneNumber(String(fields.get("secondaryPhone") ?? "")) || undefined,
@@ -238,7 +264,7 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
   const summaryRows = [
     ["Industry", "Car Seat and Stroller Cleaning"],
     ["Service", service.name],
-    ["Items", items.map((item) => item.quantity + " × " + item.name).join(", ") || "None selected"],
+    ["Items", items.map((item) => item.quantity + " × " + item.name + " · " + formatPrice(item.total)).join(", ") || "None selected"],
     ["Extras", attachedExtras.map(({ extra, item }) => extra.name + " (" + item + ")").join(", ") || "None"],
     ["Pickup", selectedWindow ? labelWindow(selectedWindow) : "Not selected"],
   ];
@@ -271,7 +297,8 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
           return <article className="booking-tile" key={row.id} data-selected={quantity > 0}>
             <div className="booking-tile-icon"><BookingIcon kind={itemIcons[row.name] ?? "seat"} /></div>
             <strong>{row.name}</strong>
-            <span className="booking-item-price">{formatPrice(row.price).replace(/\.00$/, "")} each</span>
+            <span className="booking-item-price">{quantity ? formatPrice(itemTotal(row.price, quantity, row.quantityPrices)) + " total" : formatPrice(row.price) + " each"}</span>
+            {row.quantityPrices.length > 0 && <div className="text-xs text-muted">{[...row.quantityPrices].sort((a, b) => a.quantity - b.quantity).map((tier) => <div key={tier.quantity}>{tier.quantity} for {formatPrice(tier.total)}</div>)}</div>}
             <div className="booking-stepper">
               <button type="button" aria-label={"Remove one " + row.name} disabled={!quantity}
                 onClick={() => setItemUnits((current) => ({ ...current, [row.id]: (current[row.id] ?? []).slice(0, -1) }))}>−</button>
@@ -279,23 +306,32 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
               <button type="button" aria-label={"Add one " + row.name} disabled={quantity >= row.maxQuantity}
                 onClick={() => setItemUnits((current) => {
                   const units = current[row.id] ?? [];
-                  return units.length >= row.maxQuantity ? current : { ...current, [row.id]: [...units, []] };
+                  return units.length >= row.maxQuantity ? current : { ...current, [row.id]: [...units, { extras: [], makeModel: "" }] };
                 })}>+</button>
             </div>
           </article>;
         })}</div>
-        {items.some((item) => extrasForItem(item.id).length) && <div className="booking-item-extras">
-          <h3>Extras for your items <span>Optional</span></h3>
-          {items.filter((item) => extrasForItem(item.id).length).flatMap((item) => item.unitExtras.map((selected, index) => {
+        {items.some((item) => item.requiresMakeModel || extrasForItem(item.id).length) && <div className="booking-item-extras">
+          <h3>Item details &amp; extras</h3>
+          {items.filter((item) => item.requiresMakeModel || extrasForItem(item.id).length).flatMap((item) => item.units.map((selected, index) => {
             const label = item.name + (item.quantity > 1 ? " " + (index + 1) : "");
             return <fieldset className="booking-extra-group" key={item.id + ":" + index}>
               <legend>{label}</legend>
+              {item.requiresMakeModel && <div className="mb-3">
+                <div className="flex items-center gap-2">
+                  <label htmlFor={item.id + "-model-" + index}>Make and model of car seat/stroller</label>
+                  <MakeModelHelp />
+                </div>
+                <input id={item.id + "-model-" + index} className="booking-input mt-1 w-full" required maxLength={200}
+                  placeholder="e.g. Graco Extend2Fit" value={selected.makeModel}
+                  onChange={(event) => setItemUnits((current) => ({ ...current, [item.id]: current[item.id].map((unit, i) =>
+                    i === index ? { ...unit, makeModel: event.target.value } : unit) }))} />
+              </div>}
               <div className="booking-extra-options">
                 {extrasForItem(item.id).map((extra) => <label key={extra.id} className="booking-extra-option">
-                  <input type="checkbox" checked={selected.includes(extra.id)} onChange={() => setItemUnits((current) => ({
+                  <input type="checkbox" checked={selected.extras.includes(extra.id)} onChange={() => setItemUnits((current) => ({
                     ...current,
-                    [item.id]: current[item.id].map((ids, unit) => unit !== index ? ids
-                      : ids.includes(extra.id) ? ids.filter((id) => id !== extra.id) : [...ids, extra.id]),
+                    [item.id]: current[item.id].map((unit, i) => i !== index ? unit : { ...unit, extras: unit.extras.includes(extra.id) ? unit.extras.filter((id) => id !== extra.id) : [...unit.extras, extra.id] }),
                   }))} />
                   <span>{extra.name}</span><span>+{formatPrice(extra.price)}</span>
                 </label>)}
@@ -344,6 +380,18 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
           <textarea name="notes" placeholder="e.g. Gate code, leave at front door" maxLength={2000} className="booking-input booking-notes" />
         </label>
       </Section>
+      <Section title="Tip your contractor">
+        <p>Optional. Your entire tip goes to your contractor.</p>
+        <div className="booking-choices" role="group" aria-label="Tip amount">
+          {[0, ...service.tipPresets].map((amount) => <button type="button" key={amount} className="booking-choice" aria-pressed={tipChoice === amount}
+            onClick={() => setTipChoice(amount)}>{amount === 0 ? "No tip" : formatPrice(amount)}</button>)}
+          <button type="button" className="booking-choice" aria-pressed={tipChoice === "custom"} onClick={() => setTipChoice("custom")}>Custom tip</button>
+        </div>
+        {tipChoice === "custom" && <label className="mt-3 block">Custom tip ({config.currency})
+          <input className="booking-input mt-1 w-full" type="number" inputMode="decimal" required min={0} max={maxTip / config.scale} step={1 / config.scale}
+            value={customTip} onChange={(event) => setCustomTip(event.target.value)} />
+        </label>}
+      </Section>
       </fieldset>
       <Section title="Payment information">
         {paymentSubmitted ? <div role="status">
@@ -386,8 +434,10 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
       <section className="booking-card booking-summary" aria-labelledby="booking-summary-title">
         <h2 id="booking-summary-title">Booking summary</h2>
         <dl>{summaryRows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
-        <div className="booking-subtotal"><span>Total before tax</span><strong>{formatPrice(subtotal)}</strong></div>
+        <div className="booking-amount"><span>Cleaning and extras</span><strong>{formatPrice(subtotal - service.price)}</strong></div>
+        <div className="booking-amount"><span>Transport fee</span><strong>{formatPrice(service.price)}</strong></div>
         {tax > 0 && <div className="booking-amount"><span>Tax</span><strong>{formatPrice(tax)}</strong></div>}
+        <div className="booking-amount"><span>Tip</span><strong>{formatPrice(tip)}</strong></div>
         <div className="booking-total" aria-live="polite"><span>TOTAL</span><span>{formatPrice(total)}</span></div>
       </section>
       <section className="booking-card booking-faq">
