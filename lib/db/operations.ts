@@ -36,13 +36,24 @@ export const changes = pgTable("booking_changes", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [uniqueIndex("one_pending_change").on(t.bookingId).where(sql`${t.status} = 'pending'`)]);
 
-export const notificationChannel = pgEnum("notification_channel", ["email", "sms"]);
+export const employeePushSubscriptions = pgTable("employee_push_subscriptions", {
+  id: uuid().defaultRandom().primaryKey(),
+  employeeId: uuid("employee_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  endpoint: text().notNull().unique(),
+  p256dh: text().notNull(),
+  auth: text().notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [index("employee_push_subscription_owner").on(t.employeeId)]);
+
+export const notificationChannel = pgEnum("notification_channel", ["email", "sms", "push"]);
 export const notifications = pgTable("notifications", {
   id: uuid().defaultRandom().primaryKey(),
   bookingId: uuid("booking_id").notNull().references(() => bookings.id),
   event: text().notNull(),
   channel: notificationChannel().notNull(),
   recipient: text().notNull(),
+  contractorId: uuid("contractor_id").references(() => users.id),
+  assignmentVersion: integer("assignment_version"),
   subject: text().notNull(),
   body: text().notNull(),
   attempts: integer().notNull().default(0),

@@ -7,14 +7,15 @@ import { getDb } from "@/lib/db";
 import { appointmentWindows, bookings, catalog, catalogItemExtras, serviceAreas, users } from "@/lib/db/schema";
 import { maxTip } from "@/lib/booking/price";
 import { jobSteps, pickupPhotoMaxBytes, pickupPhotoStep } from "@/lib/booking/progress";
-import { changes, contractorZips, pickupPhotos, shifts } from "@/lib/db/operations";
-import { queueNotification } from "@/lib/integrations/notifications";
+import { changes, contractorZips, pickupPhotos, shifts, employeePushSubscriptions } from "@/lib/db/operations";
+import { dispatchContractorNotifications, queueContractorAssignment, queueNotification } from "@/lib/integrations/notifications";
 import { stripeClient } from "@/lib/integrations/payments";
 import { allUsZipsEnabled, customerZip, nationwideWindowZip, windowMatchesZip } from "@/lib/booking/coverage";
 import { staffCapacityEnabled, staffForWindow } from "@/lib/booking/staffing";
 import { nextCleaning } from "@/lib/booking/recurrence";
 import { appOrigin } from "@/lib/integrations/providers";
 import { businessTime } from "./time";
+import { normalizePhoneNumber, isSmsPhoneNumber } from "@/lib/booking/phone";
 
 const uuid = z.uuid();
 const zip = customerZip;
@@ -49,6 +50,9 @@ const tipPresets = z.union([
     .transform((value) => value.trim() ? value.split(",").map(Number) : [])
     .pipe(z.array(z.number().int().positive().max(maxTip)).max(6)),
 ]).default([1000, 1500, 2000]);
+const contractorPhone = z.string().trim().max(32).transform(normalizePhoneNumber)
+  .refine((value) => value === "" || isSmsPhoneNumber(value), "Enter a valid phone number.");
+const contact = { phone: contractorPhone.default(""), smsConsent: z.boolean().default(false) };
 const range = { startsAt: date, endsAt: date };
 const schemas = z.discriminatedUnion("action", [
   z.object({ action: z.literal("catalog"), id: uuid.or(z.literal("")).optional(),
@@ -57,7 +61,9 @@ const schemas = z.discriminatedUnion("action", [
   z.object({ action: z.literal("item-extras"), itemId: uuid, extraIds: z.array(uuid).max(250) }),
   z.object({ action: z.literal("window"), zip: zip.or(z.literal(nationwideWindowZip)), serviceId: uuid, capacity: quantity, ...range }),
   z.object({ action: z.literal("window-settings"), id: uuid, capacity: quantity, active: z.boolean() }),
-  z.object({ action: z.literal("employee"), email: z.string().trim().toLowerCase().pipe(z.email().max(254)) }),
+  z.object({ action: z.literal("employee"), email: z.string().trim().toLowerCase().pipe(z.email().max(254)), ...contact }),
+  z.object({ action: z.literal("employee-contact"), employeeId: uuid, ...contact }),
+  z.object({ action: z.literal("my-notifications"), ...contact }),
   z.object({ action: z.literal("employee-password"), employeeId: uuid, password: z.string().min(14).max(256) }),
   z.object({ action: z.literal("employee-state"), employeeId: uuid, active: z.boolean() }),
   z.object({ action: z.literal("add-contractor-zips"), zips: z.string().trim().min(1).max(1500)
@@ -82,9 +88,9 @@ export class PortalError extends Error {
 }
 
 type User = typeof users.$inferSelect;
-const adminActions = new Set(["catalog", "item-extras", "window", "window-settings", "employee", "employee-password", "employee-state", "employee-settings", "shift", "remove-shift", "assign", "cash-received", "cancel", "refund", "decision"]);
+const adminActions = new Set(["catalog", "item-extras", "window", "window-settings", "employee", "employee-contact", "employee-password", "employee-state", "employee-settings", "shift", "remove-shift", "assign", "cash-received", "cancel", "refund", "decision"]);
 
-const employeeActions = new Set(["update-shift", "add-availability", "withdraw-shift", "progress", "add-contractor-zips", "remove-contractor-zip"]);
+const employeeActions = new Set(["my-notifications", "update-shift", "add-availability", "withdraw-shift", "progress", "add-contractor-zips", "remove-contractor-zip"]);
 
 function ownedBy(user: User) {
   return or(eq(bookings.customerId, user.id), user.emailVerifiedAt
@@ -110,8 +116,10 @@ export async function applyOperation(user: User, raw: unknown) {
     throw new PortalError("Choose a future start time and a later end time.", 400);
   }
 
+  if ("smsConsent" in input && input.smsConsent && !input.phone) throw new PortalError("Enter a phone number before enabling SMS.", 422);
+  let assignmentToNotify: string | undefined;
   const passwordHash = input.action === "employee-password" ? await hashPassword(input.password) : null;
-  return getDb().transaction(async (tx) => {
+  await getDb().transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('tidy-operations', 0))`);
     const [actor] = await tx.select({ role: users.role }).from(users).where(and(eq(users.id, user.id), eq(users.active, true))).for("share");
     if (!actor || actor.role !== user.role) throw new PortalError("Sign in again to continue.", 403);
@@ -181,9 +189,18 @@ export async function applyOperation(user: User, raw: unknown) {
         const [existing] = await db.select().from(users).where(eq(users.email, input.email));
         if (existing?.role === "employee") break;
         if (existing) throw new PortalError("This email already belongs to another account role.");
-        if (!(await db.insert(users).values({ email: input.email, role: "employee" }).onConflictDoNothing().returning()).length) {
+        if (!(await db.insert(users).values({ email: input.email, role: "employee", contractorPhone: input.phone || null, contractorSmsConsent: input.smsConsent }).onConflictDoNothing().returning()).length) {
           throw new PortalError("This email was just registered.");
         }
+        break;
+      }
+      case "employee-contact":
+      case "my-notifications": {
+        const id = input.action === "employee-contact" ? input.employeeId : user.id;
+        const [employee] = await db.update(users).set({
+          contractorPhone: input.phone || null, contractorSmsConsent: input.smsConsent,
+        }).where(and(eq(users.id, id), eq(users.role, "employee"))).returning({ id: users.id });
+        if (!employee) throw new PortalError("Contractor was not found.", 404);
         break;
       }
       case "add-contractor-zips":
@@ -213,6 +230,7 @@ export async function applyOperation(user: User, raw: unknown) {
         )).returning({ id: users.id, email: users.email });
         if (!employee) throw new PortalError("Contractor was not found.", 404);
         await db.delete(sessions).where(eq(sessions.userId, employee.id));
+        await db.delete(employeePushSubscriptions).where(eq(employeePushSubscriptions.employeeId, employee.id));
         await db.delete(loginLinks).where(eq(loginLinks.email, "staff-password:" + employee.email));
         break;
       }
@@ -229,7 +247,10 @@ export async function applyOperation(user: User, raw: unknown) {
           eq(users.id, input.employeeId), eq(users.role, "employee"),
         )).returning({ id: users.id });
         if (!employee) throw new PortalError("Contractor was not found.", 404);
-        if (!input.active) await db.delete(sessions).where(eq(sessions.userId, employee.id));
+        if (!input.active) {
+          await db.delete(sessions).where(eq(sessions.userId, employee.id));
+          await db.delete(employeePushSubscriptions).where(eq(employeePushSubscriptions.employeeId, employee.id));
+        }
         break;
       }
       case "add-availability":
@@ -282,7 +303,11 @@ export async function applyOperation(user: User, raw: unknown) {
           const [available] = (await db.execute<{ id: string }>(sql`${staffForWindow(window, zip, booking.id, input.employeeId)} limit 1`)).rows;
           if (!available) throw new PortalError("Choose a contractor who covers the customer’s ZIP and is free for the full appointment.");
         }
-        await db.update(bookings).set({ employeeId: input.employeeId || null }).where(eq(bookings.id, booking.id));
+        if ((input.employeeId || null) === booking.employeeId) break;
+        const [updated] = await db.update(bookings).set({
+          employeeId: input.employeeId || null, assignmentVersion: booking.assignmentVersion + 1,
+        }).where(eq(bookings.id, booking.id)).returning();
+        if (await queueContractorAssignment(tx, updated)) assignmentToNotify = updated.id;
         break;
       }
       case "progress": {
@@ -399,7 +424,10 @@ export async function applyOperation(user: User, raw: unknown) {
                 .where(and(eq(bookings.windowId, target.id), ne(bookings.status, "cancelled")));
               if (occupied >= target.capacity) throw new PortalError("The requested window is full.");
             }
-            await db.update(bookings).set({ windowId: target.id, employeeId }).where(eq(bookings.id, booking.id));
+            const [updated] = await db.update(bookings).set({
+              windowId: target.id, employeeId, assignmentVersion: booking.assignmentVersion + 1,
+            }).where(eq(bookings.id, booking.id)).returning();
+            if (await queueContractorAssignment(tx, updated)) assignmentToNotify = updated.id;
           } else {
             await db.update(bookings).set({ status: "cancelled", employeeId: null }).where(eq(bookings.id, booking.id));
           }
@@ -410,4 +438,5 @@ export async function applyOperation(user: User, raw: unknown) {
       }
     }
   });
+  if (assignmentToNotify) dispatchContractorNotifications(assignmentToNotify);
 }

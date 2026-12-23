@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHmac, randomUUID } from "node:crypto";
+import { createHash, createHmac, createECDH, randomBytes, randomUUID } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createServer } from "node:http";
@@ -9,6 +9,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { chromium } from "playwright";
 import pg from "pg";
+import { generateVAPIDKeys } from "web-push";
 import { contractorPayout, minorAmount } from "../lib/booking/price.ts";
 
 assert.equal(minorAmount("155.25", 100), 15525);
@@ -33,6 +34,8 @@ const messages = [];
 const sessions = new Map();
 const intents = new Map();
 let smsAttempts = 0;
+const pushRequests = [];
+const vapid = generateVAPIDKeys();
 
 const providers = createServer(async (request, response) => {
   const buffers = [];
@@ -53,13 +56,21 @@ const providers = createServer(async (request, response) => {
     assert.equal(from, "PNfixture");
     assert.equal(to.length, 1);
     assert.match(content, /Reply STOP to opt out\.$/);
-    smsAttempts++;
-    if (smsAttempts === 1) response.statusCode = 429;
+    if (to[0] !== "+15550000001") smsAttempts++;
+    if (to[0] !== "+15550000001" && smsAttempts === 1) response.statusCode = 429;
     else {
       response.statusCode = 202;
       messages.push({ smsTo: to[0], text: content });
     }
     result = { data: { id: randomUUID(), status: "queued" } };
+  } else if (request.url === "/fcm/send/assignment-fixture") {
+    assert.equal(request.method, "POST");
+    assert.match(request.headers.authorization, /^vapid t=/i);
+    assert.equal(request.headers["content-encoding"], "aes128gcm");
+    assert.ok(Buffer.concat(buffers).length > 100);
+    pushRequests.push(request.url);
+    response.statusCode = 201;
+    result = { ok: true };
   } else if (request.url?.endsWith("/Messages.json")) {
     assert.fail("Twilio must not be called when Quo is selected");
   } else if (request.url === "/v1/checkout/sessions" && request.method === "POST") {
@@ -209,6 +220,7 @@ try {
     SMS_PROVIDER: "quo", QUO_API_KEY: "quo_fixture_key", QUO_PHONE_NUMBER_ID: "PNfixture",
     TWILIO_ACCOUNT_SID: "ACfixture", TWILIO_API_KEY: "SKfixture", TWILIO_API_SECRET: "fixture",
     TWILIO_MESSAGING_SERVICE_SID: "MGfixture", NOTIFICATION_WORKER_SECRET: workerSecret,
+    VAPID_PUBLIC_KEY: vapid.publicKey, VAPID_PRIVATE_KEY: vapid.privateKey, VAPID_SUBJECT: "mailto:push@example.test",
     TIDY_TEST_PROVIDER_ORIGIN: "http://127.0.0.1:" + fixturePort,
   };
   app = spawn(process.execPath, ["--import", new URL("./fixtures/providers.mjs", import.meta.url).href,
@@ -289,6 +301,62 @@ try {
   await details(await book({ ...bad, expectedTotal: bad.expectedTotal - 1 }), 409);
   await details(await book({ ...bad, tip: -1 }), 400);
   await details(await book({ ...bad, termsUrl: base + "/booking-terms/v1" }), 409);
+  // Real portal API and durable assignment outbox, with simulated email/SMS/push providers.
+  const contractor = randomUUID();
+  const contractorEmail = "assignment-contractor@example.test";
+  await database.query("insert into users (id,email,role) values ($1,$2,'employee')", [contractor, contractorEmail]);
+  const auth = async (userId) => {
+    const token = randomBytes(32).toString("base64url");
+    await database.query("insert into sessions (digest,user_id,expires_at) values ($1,$2,$3)",
+      [createHash("sha256").update(token).digest("hex"), userId, day(1)]);
+    return "tidy_session=" + token;
+  };
+  const adminCookie = await auth(admin), employeeCookie = await auth(contractor);
+  const post = (path, data, cookie = "") => fetch(base + path, {
+    method: "POST", headers: { origin: base, "content-type": "application/json", cookie }, body: JSON.stringify(data),
+  });
+  await details(await post("/api/portal", { action: "employee-contact", employeeId: contractor, phone: "5550000001", smsConsent: true }, adminCookie), 200);
+  const { rows: [contact] } = await database.query("select contractor_phone,contractor_sms_consent from users where id=$1", [contractor]);
+  assert.equal(contact.contractor_phone, "+15550000001");
+  assert.equal(contact.contractor_sms_consent, true);
+  const key = createECDH("prime256v1");
+  key.generateKeys();
+  const subscription = { endpoint: "https://fcm.googleapis.com/fcm/send/assignment-fixture",
+    keys: { p256dh: key.getPublicKey().toString("base64url"), auth: randomBytes(16).toString("base64url") } };
+  const push = { action: "subscribe", subscription };
+  await details(await post("/api/employee/push", push), 401);
+  await details(await post("/api/employee/push", push, adminCookie), 403);
+  await details(await post("/api/employee/push", { ...push, subscription: { ...subscription, endpoint: "https://example.test/push" } }, employeeCookie), 400);
+  const registered = await post("/api/employee/push", push, employeeCookie);
+  assert.equal((await details(registered, 200)).enabled, true);
+  assert.match(registered.headers.get("set-cookie"), /tidy_employee_push_device=/);
+  assert.equal((await details(await post("/api/employee/push", { action: "status", endpoint: subscription.endpoint }, employeeCookie), 200)).enabled, true);
+  await database.query("insert into contractor_zips (employee_id,zip) values ($1,'92626')", [contractor]);
+  await database.query("insert into shifts (employee_id,starts_at,ends_at) values ($1,$2,$3)", [contractor, day(14), day(16)]);
+  const assigned = await details(await book({ ...pricingBooking(1, 9000), paymentMethod: "cash", checkoutMode: undefined }), 201);
+  const assignment = { action: "assign", bookingId: assigned.id, employeeId: contractor };
+  await details(await post("/api/portal", assignment, adminCookie), 200);
+  await wait(1000);
+  let contractorJobs = [];
+  for (let i = 0; i < 100; i++) {
+    ({ rows: contractorJobs } = await database.query("select channel,delivered_at,failed_at,attempts from notifications where contractor_id=$1 and booking_id=$2 order by channel", [contractor, assigned.id]));
+    if (contractorJobs.length === 3 && contractorJobs.every((job) => job.delivered_at)) break;
+    await wait(100);
+  }
+  assert.deepEqual(contractorJobs.map((job) => job.channel).sort(), ["email", "push", "sms"]);
+  assert.ok(contractorJobs.every((job) => job.delivered_at), "All assignment channels should be delivered: " + JSON.stringify(contractorJobs));
+  await details(await post("/api/portal", assignment, adminCookie), 200);
+  assert.equal((await database.query("select count(*)::integer as count from notifications where contractor_id=$1 and booking_id=$2", [contractor, assigned.id])).rows[0].count, 3);
+  assert.equal(pushRequests.length, 1);
+  assert.ok(messages.some((message) => message.to?.includes(contractorEmail) && message.subject === "New Tidy Rides assignment"));
+  assert.ok(messages.some((message) => message.smsTo === "+15550000001"));
+  assert.equal((await details(await post("/api/employee/push", { action: "unsubscribe", endpoint: subscription.endpoint }, employeeCookie), 200)).enabled, false);
+  await database.query("delete from notifications where booking_id=$1", [assigned.id]);
+  await database.query("delete from shifts where employee_id=$1", [contractor]);
+  await database.query("delete from bookings where id=$1", [assigned.id]);
+  await database.query("delete from users where id=$1", [contractor]);
+  console.log("Passed contractor contact, push access control, encrypted delivery, all assignment channels and duplicate prevention.");
+
   // Remove only isolated pricing test records so the original scenarios retain their assumptions.
   await database.query("delete from bookings where window_id=$1", [newWindow]);
   await database.query("delete from appointment_windows where id=$1", [newWindow]);

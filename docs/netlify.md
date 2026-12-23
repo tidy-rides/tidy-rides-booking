@@ -38,3 +38,17 @@ Back up the production database (or create a Neon branch) before the approved ro
 Admin → Catalog and pricing: edit an item's base price, maximum quantity and exact quantity-total tiers (e.g. 2=155). Quantities without a tier use the regular unit price. Edit Pickup & Delivery for the transport fee and tip presets. The default presets are $10/$15/$20; custom and no tip are always available. For new bookings, contractor reports calculate the percentage share on cleaning/extras before tax and add the entire transport fee and tip; no automatic Stripe Connect transfer is initiated. The existing tax rate applies to service and extras, not voluntary tips. Historical bookings retain their previous payout calculation. The new modal points to /booking-terms/v2; remove any BOOKING_TERMS_URL override if the built-in terms should be used. The old /booking-terms/v1 document remains available.
 
 To run the pricing and migration API regression checks without Chromium, run `TEST_PRICING_ONLY=1 node tests/platform.mjs`. The production workflow always runs the full suite.
+
+### Contractor assignment notifications (migration 0012)
+
+After approved rollout, apply migration 0012 before starting the application. Contractor email notifications use the existing account email and Resend configuration. In Admin → Contractors, enter a mobile number and check SMS consent only when the contractor has agreed to receive assignment texts. Contractors can update their number and consent in Employee → Notifications. SMS uses the existing Quo/Twilio configuration; Quo number registration must be approved before live US deliveries.
+
+For Web Push, generate a single persistent VAPID key pair in a trusted terminal:
+
+```sh
+npx web-push generate-vapid-keys
+```
+
+Set `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `VAPID_SUBJECT` (a contact address, e.g. `mailto:admin@example.com`) in Netlify's Functions environment. Keep the private key secret; changing the key pair requires devices to subscribe again. Use separate keys and provider credentials for local/test environments. Contractors open the employee installation page (`/employee/install`), install the app, sign in, and enable push in Notifications. Android supported browsers and iOS/iPadOS 16.4+ Home Screen web apps can receive push permission. Production requires HTTPS.
+
+Assignment messages are queued only for confirmed bookings, including automatic payment confirmation, new manual assignments, and assignment changes during rescheduling. Post-response delivery is best-effort; the scheduled worker picks up remaining or retryable messages. Repeated assignment to the same contractor does not create duplicates. Opt-outs, expired devices, and stale assignments are checked before delivery. Push text includes no customer information. Signing out removes the device's subscription from the backend. Installation and live notification delivery should be verified on real Android/iOS devices after deployment; a provider's acceptance is not a guarantee of device delivery.

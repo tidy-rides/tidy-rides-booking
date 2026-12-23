@@ -9,18 +9,22 @@ import { calendarMonth, MonthCalendar } from "@/components/portal/month-calendar
 import { ModuleShell } from "@/components/portal/module-shell";
 import { AvailabilityDialog } from "@/components/portal/availability-dialog";
 import { OperationForm } from "@/components/portal/form";
-import { Panel, Pagination, pageNumber } from "@/components/portal/shared";
+import { Panel, Pagination, pageNumber, Input } from "@/components/portal/shared";
 
-const modules = [["availability", "Availability"], ["coverage", "Service ZIP Codes"], ["jobs", "Assigned Jobs"]] as const;
+import { EmployeePushSettings } from "@/components/portal/employee-notifications";
+import { pushPublicKey } from "@/lib/integrations/push";
+
+const modules = [["availability", "Availability"], ["coverage", "Service ZIP Codes"], ["jobs", "Assigned Jobs"], ["notifications", "Notifications"]] as const;
 type Query = { module?: string; page?: string; month?: string };
 
 export default async function Page({ searchParams }: { searchParams: Promise<Query> }) {
   const user = await requireRole("employee");
   const query = await searchParams;
-  const selected = query.module === "jobs" || query.module === "coverage" ? query.module : "availability";
+  const selected = query.module === "jobs" || query.module === "coverage" || query.module === "notifications" ? query.module : "availability";
   return <ModuleShell selected={selected} email={user.email} modules={modules} base="/employee" label="Employee modules">
     {selected === "jobs" ? <AssignedJobs user={user} page={pageNumber(query.page)} />
       : selected === "coverage" ? <Coverage employeeId={user.id} />
+      : selected === "notifications" ? <NotificationSettings user={user} />
       : <Availability employeeId={user.id} query={query} />}
   </ModuleShell>;
 }
@@ -90,4 +94,23 @@ async function Coverage({ employeeId }: { employeeId: string }) {
         </ul>}
     </div>
   </Panel>;
+}
+
+
+function NotificationSettings({ user }: { user: Awaited<ReturnType<typeof requireRole>> }) {
+  return <div className="grid max-w-xl gap-5">
+    <Panel title="Push notifications">
+      <EmployeePushSettings publicKey={pushPublicKey()} />
+    </Panel>
+    <Panel title="Email and SMS">
+      <p className="mb-4 text-sm text-muted">Assignment emails go to your account: <strong className="break-all">{user.email}</strong>.</p>
+      <OperationForm operation="my-notifications" label="Save contact settings">
+        <Input name="phone" label="Phone number (optional)" type="tel" autoComplete="tel" defaultValue={user.contractorPhone ?? ""}
+          placeholder="(555) 123-4567" maxLength={32} />
+        <label className="flex items-start gap-2 text-sm"><input type="checkbox" name="smsConsent" defaultChecked={user.contractorSmsConsent} />
+          <span>Send me booking assignment updates by SMS. Message and data rates may apply. Reply STOP to opt out.</span>
+        </label>
+      </OperationForm>
+    </Panel>
+  </div>;
 }

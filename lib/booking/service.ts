@@ -11,7 +11,7 @@ import { itemTotal, maxMoney, maxTip, taxFor } from "./price";
 import { bookingConfig } from "./config";
 import { isSmsPhoneNumber, normalizePhoneNumber } from "./phone";
 import { paymentMethods, checkout, directPayment, stripePublishableKey } from "@/lib/integrations/payments";
-import { queueNotification } from "@/lib/integrations/notifications";
+import { dispatchContractorNotifications, queueContractorAssignment, queueNotification } from "@/lib/integrations/notifications";
 import { smsEnabled } from "@/lib/integrations/providers";
 
 const uuid = z.uuid();
@@ -97,6 +97,7 @@ export async function reserve(input: z.infer<typeof bookingInput>) {
   }
   const requestHash = createHash("sha256").update(JSON.stringify(input.tip === 0 ? { ...input, tip: undefined } : input)).digest("hex");
 
+  let notifyContractor = false;
   const booking = await getDb().transaction(async (tx) => {
     if (staffCapacityEnabled()) await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('tidy-operations', 0))`);
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${input.requestId}, 0))`);
@@ -206,7 +207,7 @@ export async function reserve(input: z.infer<typeof bookingInput>) {
       eq(users.email, input.email), eq(users.role, "customer"), isNotNull(users.emailVerifiedAt),
     ));
     const [created] = await tx.insert(bookings).values({
-      customerId: customer?.id, employeeId,
+      customerId: customer?.id, employeeId, assignmentVersion: employeeId ? 1 : 0,
       paymentMethod: method,
       paymentStatus: card ? "pending" : "due",
       status: card ? "awaiting_payment" : "confirmed",
@@ -218,10 +219,14 @@ export async function reserve(input: z.infer<typeof bookingInput>) {
       } : undefined,
       currency: config.currency, termsUrl: input.termsUrl, total, tax, transportFee, tip: input.tip, repeatMonths, lines, smsConsent: input.smsConsent,
     }).returning();
-    if (!card) await queueNotification(tx, created, "confirmed", "Your Tidy Rides cleaning is booked.");
+    if (!card) {
+      await queueNotification(tx, created, "confirmed", "Your Tidy Rides cleaning is booked.");
+      notifyContractor = await queueContractorAssignment(tx, created);
+    }
     return created;
   });
 
+  if (notifyContractor) dispatchContractorNotifications(booking.id);
   if (booking.paymentMethod === "cash") return { id: booking.id, status: booking.status };
   const payment = input.checkoutMode === "intent" ? await directPayment(booking) : await checkout(booking, input.checkoutMode ?? "hosted");
   const [current] = await getDb().select({ status: bookings.status }).from(bookings).where(eq(bookings.id, booking.id));

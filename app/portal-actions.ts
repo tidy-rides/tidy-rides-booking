@@ -11,6 +11,7 @@ export async function submitOperation(_: { message: string; ok?: boolean }, form
   if (!user) return { message: "Sign in to continue." };
   const clean = Object.fromEntries([...form.entries()].filter(([key]) => !key.startsWith("$ACTION_")));
   const input: Record<string, unknown> = { ...clean, active: form.has("active"), requiresMakeModel: form.has("requiresMakeModel"), extraIds: form.getAll("extraIds") };
+  if (["employee", "employee-contact", "my-notifications"].includes(String(input.action))) input.smsConsent = form.has("smsConsent");
   try {
     if (input.action === "catalog") {
       const scale = bookingConfig()?.scale ?? 100;

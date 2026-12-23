@@ -15,6 +15,8 @@ export const users = pgTable("users", {
   dispatchPriority: integer("dispatch_priority"),
   payoutBasisPoints: integer("payout_basis_points"),
   passwordHash: text("password_hash"),
+  contractorPhone: text("contractor_phone"),
+  contractorSmsConsent: boolean("contractor_sms_consent").notNull().default(false),
   active: boolean().notNull().default(true),
   emailVerifiedAt: timestamp("email_verified_at", { withTimezone: true }),
 }, (t) => [
@@ -87,6 +89,7 @@ export const bookings = pgTable("bookings", {
   serviceZip: char("service_zip", { length: 5 }),
   customerId: uuid("customer_id").references(() => users.id),
   employeeId: uuid("employee_id").references(() => users.id),
+  assignmentVersion: integer("assignment_version").notNull().default(0),
   name: text().notNull(),
   email: text().notNull(),
   phone: text().notNull(),

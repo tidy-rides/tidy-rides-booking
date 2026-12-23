@@ -7,7 +7,7 @@ const fixture = new URL(process.env.TIDY_TEST_PROVIDER_ORIGIN);
 const nativeFetch = globalThis.fetch;
 globalThis.fetch = (input, init) => {
   const url = new URL(input instanceof Request ? input.url : input);
-  if (["api.resend.com", "api.twilio.com", "api.quo.com"].includes(url.hostname)) {
+  if (["api.resend.com", "api.twilio.com", "api.quo.com", "fcm.googleapis.com"].includes(url.hostname)) {
     return nativeFetch(new URL(url.pathname + url.search, fixture), init);
   }
   return nativeFetch(input, init);

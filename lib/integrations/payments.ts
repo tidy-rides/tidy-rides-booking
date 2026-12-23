@@ -3,7 +3,7 @@ import { z } from "zod";
 import { and, asc, eq, gt, isNull, isNotNull, lt } from "drizzle-orm";
 import { getDb } from "@/lib/db";
 import { bookings } from "@/lib/db/schema";
-import { queueNotification } from "./notifications";
+import { dispatchContractorNotifications, queueContractorAssignment, queueNotification } from "./notifications";
 import { appOrigin } from "./providers";
 
 export function paymentMethods() {
@@ -104,6 +104,7 @@ export async function reconcileDirectPayment(intent: Stripe.PaymentIntent) {
   const bookingId = z.uuid().safeParse(intent.metadata?.bookingId);
   if (!bookingId.success || intent.metadata.paymentFlow !== "direct" ||
       !["succeeded", "canceled"].includes(intent.status)) return;
+  let notifyContractor: string | undefined;
   await getDb().transaction(async (tx) => {
     const [booking] = await tx.select().from(bookings).where(eq(bookings.id, bookingId.data)).for("update");
     if (!booking || booking.paymentMethod !== "card" || booking.status !== "awaiting_payment" || booking.stripeSessionId ||
@@ -117,8 +118,10 @@ export async function reconcileDirectPayment(intent: Stripe.PaymentIntent) {
         status: "confirmed", paymentStatus: "paid", paidAt: new Date(), stripePaymentIntent: intent.id,
       }).where(eq(bookings.id, booking.id)).returning();
       await queueNotification(tx, paid, "confirmed", "Your payment was received and your cleaning is booked.");
+      if (await queueContractorAssignment(tx, paid)) notifyContractor = paid.id;
     }
   });
+  if (notifyContractor) dispatchContractorNotifications(notifyContractor);
 }
 
 async function checkDirectPayment(stripe: Stripe, intent: Stripe.PaymentIntent, expired: boolean) {
@@ -135,6 +138,7 @@ export async function reconcileCheckout(session: Stripe.Checkout.Session) {
   if (!bookingId.success || session.client_reference_id !== bookingId.data ||
       !["complete", "expired"].includes(session.status ?? "")) return;
   const paymentIntent = typeof session.payment_intent === "string" ? session.payment_intent : session.payment_intent?.id;
+  let notifyContractor: string | undefined;
   await getDb().transaction(async (tx) => {
     const [booking] = await tx.select().from(bookings).where(eq(bookings.id, bookingId.data)).for("update");
     if (!booking || booking.paymentMethod !== "card" || booking.status !== "awaiting_payment" ||
@@ -149,8 +153,10 @@ export async function reconcileCheckout(session: Stripe.Checkout.Session) {
         stripeSessionId: session.id, stripePaymentIntent: paymentIntent,
       }).where(eq(bookings.id, booking.id)).returning();
       await queueNotification(tx, paid, "confirmed", "Your payment was received and your cleaning is booked.");
+      if (await queueContractorAssignment(tx, paid)) notifyContractor = paid.id;
     }
   });
+  if (notifyContractor) dispatchContractorNotifications(notifyContractor);
 }
 
 export async function reconcileRefund(charge: Stripe.Charge) {
