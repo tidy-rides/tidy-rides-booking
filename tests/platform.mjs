@@ -518,6 +518,29 @@ try {
   intents.clear();
   console.log("Passed catalog migration, all quantity tiers, per-item make/model, biohazard, transport, tips, Stripe amount and stale quote checks.");
 
+  // Account operations use a separate fixture so they are testable without a browser.
+  const profileId = randomUUID(), profileEmail = "profile-fixture@example.test", profileNewEmail = "profile-updated@example.test";
+  await database.query("insert into users (id,email,role,email_verified_at) values ($1,$2,'employee',now())", [profileId, profileEmail]);
+  let profileCookie = await auth(profileId);
+  await details(await post("/api/portal", { action: "my-notifications", displayName: "Casey", phone: "5551234567", smsConsent: true }, profileCookie), 200);
+  await details(await post("/api/portal", { action: "employee-contact", employeeId: employee, email: "blocked@example.test" }, profileCookie), 403);
+  const firstPassword = "initial-profile-password", changedPassword = "changed-profile-password";
+  await details(await post("/api/portal", { action: "my-password", password: firstPassword, confirmPassword: firstPassword }, profileCookie), 200);
+  await details(await post("/api/portal", { action: "my-notifications", phone: "" }, profileCookie), 401);
+  profileCookie = await auth(profileId);
+  await details(await post("/api/portal", { action: "my-password", currentPassword: "wrong", password: changedPassword, confirmPassword: changedPassword }, profileCookie), 403);
+  await details(await post("/api/portal", { action: "my-password", currentPassword: firstPassword, password: changedPassword, confirmPassword: firstPassword }, profileCookie), 422);
+  await details(await post("/api/portal", { action: "my-password", currentPassword: firstPassword, password: changedPassword, confirmPassword: changedPassword }, profileCookie), 200);
+  await details(await post("/api/portal", { action: "my-notifications", phone: "" }, profileCookie), 401);
+  profileCookie = await auth(profileId);
+  await details(await post("/api/portal", { action: "employee-contact", employeeId: profileId, email: adminEmail }, adminCookie), 409);
+  await details(await post("/api/portal", { action: "employee-contact", employeeId: profileId, email: profileNewEmail, displayName: "Casey", phone: "5551234567", smsConsent: true }, adminCookie), 200);
+  await details(await post("/api/portal", { action: "my-notifications", phone: "" }, profileCookie), 401);
+  const { rows: [newProfile] } = await database.query("select email, email_verified_at, contractor_display_name, contractor_phone, contractor_sms_consent from users where id=$1", [profileId]);
+  assert.deepEqual(newProfile, { email: profileNewEmail, email_verified_at: null, contractor_display_name: "Casey", contractor_phone: "+15551234567", contractor_sms_consent: true });
+  await database.query("delete from users where id=$1", [profileId]);
+  console.log("Passed profile setting, employee-only password changes, current-password validation, admin email edit, and revoked sessions.");
+
   if (process.env.TEST_PRICING_ONLY !== "1") {
   const executablePath = process.env.BROWSER_EXECUTABLE ||
     ["C:/Program Files/Google/Chrome/Application/chrome.exe", "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"].find(existsSync);
@@ -731,11 +754,36 @@ try {
 
   const staff = await signIn(employeeEmail);
   const pwaPage = await staff.context.newPage();
+  await pwaPage.setViewportSize({ width: 390, height: 844 });
+  await pwaPage.goto(base + "/employee");
+  const menuButton = pwaPage.getByRole("button", { name: "Open employee menu" });
+  await menuButton.click();
+  const drawer = pwaPage.getByRole("dialog");
+  const navigation = drawer.getByRole("navigation", { name: "Employee modules" });
+  for (const name of ["Availability", "Service ZIP Codes", "Assigned Jobs", "Notifications"]) {
+    await navigation.getByRole("link", { name, exact: true }).waitFor();
+  }
+  await pwaPage.keyboard.press("Escape");
+  await drawer.waitFor({ state: "hidden" });
+  await menuButton.click();
+  await navigation.getByRole("link", { name: "Notifications", exact: true }).click();
+  await pwaPage.getByRole("heading", { name: "Notifications", exact: true }).waitFor();
+  await drawer.waitFor({ state: "hidden" });
+  await pwaPage.getByRole("link", { name: "My profile", exact: true }).click();
+  await pwaPage.getByRole("heading", { name: "My profile", exact: true }).waitFor();
+  assert.equal(await pwaPage.getByLabel("Account email").getAttribute("readonly"), "");
+  await pwaPage.getByLabel("Customer-facing name").fill("Taylor");
+  await pwaPage.getByLabel("Phone number (optional)").fill("(555) 123-4567");
+  await pwaPage.getByRole("button", { name: "Save profile" }).click();
+  await pwaPage.getByText("Saved.", { exact: true }).waitFor();
+  const { rows: [savedProfile] } = await database.query("select contractor_display_name, contractor_phone from users where id=$1", [employee]);
+  assert.equal(savedProfile.contractor_display_name, "Taylor");
+  assert.equal(savedProfile.contractor_phone, "+15551234567");
   await pwaPage.goto(base + "/employee/install");
   await pwaPage.getByRole("heading", { name: "Install Tidy Rides" }).waitFor();
   await pwaPage.getByRole("button", { name: "Copy Android install link" }).waitFor();
   await pwaPage.getByRole("button", { name: "Copy iOS install link" }).waitFor();
-  await pwaPage.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  await pwaPage.waitForFunction(() => navigator.serviceWorker.controller !== null, undefined, { timeout: 20000 });
   assert.equal(await pwaPage.evaluate(async () => (await navigator.serviceWorker.ready).scope), base + "/employee");
   await pwaPage.goto(base + "/employee?module=jobs");
   await pwaPage.getByRole("heading", { name: "Assigned Jobs", exact: true }).waitFor();
@@ -1074,7 +1122,7 @@ try {
   const { rows: [savedZip] } = await database.query("select service_zip from bookings where id=$1", [nationwideBooking.id]);
   assert.equal(savedZip.service_zip, "10001");
   console.log("Passed nationwide coverage, shared capacity, and saved customer ZIP checks.");
-  const password = "contractor-test-password";
+  let password = "contractor-test-password";
   const passwordAction = { action: "employee-password", employeeId: employee, password };
   await operate(outsider.context, passwordAction, 403);
   await operate(operator.context, passwordAction);
@@ -1097,12 +1145,51 @@ try {
   await operate(operator.context, { action: "employee-state", employeeId: employee, active: true });
   await tryPassword();
   await employeeLogin.getByRole("heading", { name: "Availability", exact: true }).waitFor();
+  await employeeLogin.getByRole("link", { name: "My profile", exact: true }).click();
+  await employeeLogin.getByRole("heading", { name: "My profile", exact: true }).waitFor();
   await employeeLogin.getByRole("button", { name: "Sign out" }).click();
   await employeeLogin.waitForURL(base + "/employee/login");
   assert.equal((await contractor.request.get(base + "/api/portal")).status(), 401);
   await tryPassword();
   await employeeLogin.getByRole("heading", { name: "Availability", exact: true }).waitFor();
-  console.log("Passed contractor password setup, session revocation, deactivation, reactivation and in-app sign-out.");
+  const updatedPassword = "contractor-updated-password";
+  await operate(outsider.context, { action: "my-password", currentPassword: password, password: updatedPassword, confirmPassword: updatedPassword }, 403);
+  await operate(contractor, { action: "employee-contact", employeeId: employee, email: "unauthorized@example.test" }, 403);
+  await operate(contractor, { action: "my-password", currentPassword: "wrong", password: updatedPassword, confirmPassword: updatedPassword }, 403);
+  await operate(contractor, { action: "my-password", currentPassword: password, password: updatedPassword, confirmPassword: "does-not-match" }, 422);
+  await employeeLogin.getByRole("link", { name: "My profile", exact: true }).click();
+  await employeeLogin.getByLabel("Current password").fill(password);
+  await employeeLogin.getByLabel("New password", { exact: true }).fill(updatedPassword);
+  await employeeLogin.getByLabel("Confirm new password").fill(updatedPassword);
+  await employeeLogin.getByRole("button", { name: "Change password" }).click();
+  await employeeLogin.waitForURL(base + "/employee/login?password=changed");
+  assert.equal((await contractor.request.get(base + "/api/portal")).status(), 401);
+  await tryPassword();
+  await employeeLogin.getByRole("alert").waitFor();
+  password = updatedPassword;
+  await tryPassword();
+  await employeeLogin.getByRole("heading", { name: "Availability", exact: true }).waitFor();
+
+  // The admin may edit the login email without changing the contractor's identity or jobs.
+  await operate(operator.context, { action: "employee-contact", employeeId: employee, email: adminEmail }, 409);
+  const newEmail = "employee-updated@example.test";
+  await operator.page.goto(base + "/admin?module=contractors");
+  const profileDetails = operator.page.locator("details").filter({ has: operator.page.getByText(employeeEmail + " · Active", { exact: false }) }).first();
+  await profileDetails.locator("summary").click();
+  await profileDetails.getByLabel("Account email").fill(newEmail);
+  await profileDetails.getByRole("button", { name: "Save contractor profile" }).click();
+  await operator.page.getByText(newEmail + " · Active", { exact: false }).waitFor();
+  assert.equal((await contractor.request.get(base + "/api/portal")).status(), 401);
+  await employeeLogin.goto(base + "/employee/login");
+  await employeeLogin.getByLabel("Employee email").fill(newEmail);
+  await employeeLogin.getByLabel("Password").fill(password);
+  await employeeLogin.getByRole("button", { name: "Sign in", exact: true }).click();
+  await employeeLogin.getByRole("heading", { name: "Availability", exact: true }).waitFor();
+  await operate(operator.context, { action: "employee-contact", employeeId: employee, email: employeeEmail, displayName: "Taylor", phone: "5551234567" });
+  assert.equal((await contractor.request.get(base + "/api/portal")).status(), 401);
+  await tryPassword();
+  await employeeLogin.getByRole("heading", { name: "Availability", exact: true }).waitFor();
+  console.log("Passed employee mobile profile navigation, self-service password change, admin profile edits, session revocation and sign-out.");
 
   const priorityStart = day(11);
   const priorityEnd = new Date(Date.parse(priorityStart) + 3600000).toISOString();

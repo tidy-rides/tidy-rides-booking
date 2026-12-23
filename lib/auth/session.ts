@@ -50,6 +50,8 @@ export async function finishLogin(value: string) {
   const secret = token();
   const now = new Date();
   const user = await getDb().transaction(async (tx) => {
+    // Serialize identity changes with contractor email updates.
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('tidy-operations', 0))`);
     const [link] = await tx.update(loginLinks).set({ usedAt: now }).where(and(
       eq(loginLinks.digest, hash(value)), isNull(loginLinks.usedAt), gt(loginLinks.expiresAt, now),
     )).returning({ email: loginLinks.email });

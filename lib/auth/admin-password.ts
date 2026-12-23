@@ -44,7 +44,7 @@ export async function signInEmployee(email: string, password: string) {
   return config && employee.hash ? authenticate(employee.id, config, password, employee.hash) : false;
 }
 
-async function authenticate(userId: string, config: NonNullable<ReturnType<typeof parseHash>>, password: string, employeeHash?: string) {
+async function verifyPasswordAttempt(config: NonNullable<ReturnType<typeof parseHash>>, password: string) {
   const key = "staff-password:" + config.email;
   const db = getDb();
   const now = new Date();
@@ -62,8 +62,18 @@ async function authenticate(userId: string, config: NonNullable<ReturnType<typeo
   });
   if (!permitted) return false;
   const candidate = await derive(password, config.salt, 64) as Buffer;
-  if (!timingSafeEqual(candidate, config.digest)) return false;
+  return timingSafeEqual(candidate, config.digest);
+}
+
+// Self-service password changes share the existing staff credential attempt limit.
+export async function verifyEmployeeCurrentPassword(email: string, storedHash: string, password: string) {
+  const config = parseHash(email, storedHash);
+  return config ? verifyPasswordAttempt(config, password) : false;
+}
+
+async function authenticate(userId: string, config: NonNullable<ReturnType<typeof parseHash>>, password: string, employeeHash?: string) {
+  if (!await verifyPasswordAttempt(config, password)) return false;
   if (!await startPasswordSession(userId, employeeHash)) return false;
-  await db.delete(loginLinks).where(eq(loginLinks.email, key));
+  await getDb().delete(loginLinks).where(eq(loginLinks.email, "staff-password:" + config.email));
   return true;
 }

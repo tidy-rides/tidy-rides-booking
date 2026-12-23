@@ -17,3 +17,5 @@ Validate the ZIP and selected window before confirmation. Recalculate price on t
 ## Release criteria
 
 Bookings work standalone and on approved embed origins. Concurrent requests respect capacity. An employee cannot access another employee's jobs and a customer cannot access another customer's bookings. Card payments and notifications are verified with provider test credentials before enabling live traffic.
+
+Employee portal: responsive left navigation drawer and profile screen with contact settings, password management and sign-out. Admins manage the same contact details, login email, and password resets while preserving contractor job and scheduling history.

@@ -1,6 +1,6 @@
 import { and, asc, count, desc, eq, gt, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
-import { hashPassword } from "@/lib/auth/admin-password";
+import { hashPassword, verifyEmployeeCurrentPassword } from "@/lib/auth/admin-password";
 import { loginLinks, sessions } from "@/lib/auth/schema";
 import { pickupAndDeliveryService } from "@/lib/booking/fulfillment";
 import { getDb } from "@/lib/db";
@@ -64,8 +64,9 @@ const schemas = z.discriminatedUnion("action", [
   z.object({ action: z.literal("window"), zip: zip.or(z.literal(nationwideWindowZip)), serviceId: uuid, capacity: quantity, ...range }),
   z.object({ action: z.literal("window-settings"), id: uuid, capacity: quantity, active: z.boolean() }),
   z.object({ action: z.literal("employee"), email: z.string().trim().toLowerCase().pipe(z.email().max(254)), ...contact }),
-  z.object({ action: z.literal("employee-contact"), employeeId: uuid, ...contact }),
+  z.object({ action: z.literal("employee-contact"), employeeId: uuid, email: z.string().trim().toLowerCase().pipe(z.email().max(254)).optional(), ...contact }),
   z.object({ action: z.literal("my-notifications"), ...contact }),
+  z.object({ action: z.literal("my-password"), currentPassword: z.string().max(256).default(""), password: z.string().min(14).max(256), confirmPassword: z.string().max(256) }),
   z.object({ action: z.literal("employee-password"), employeeId: uuid, password: z.string().min(14).max(256) }),
   z.object({ action: z.literal("employee-state"), employeeId: uuid, active: z.boolean() }),
   z.object({ action: z.literal("add-contractor-zips"), zips: z.string().trim().min(1).max(1500)
@@ -94,7 +95,7 @@ export class PortalError extends Error {
 type User = typeof users.$inferSelect;
 const adminActions = new Set(["catalog", "item-extras", "window", "window-settings", "employee", "employee-contact", "employee-password", "employee-state", "employee-settings", "shift", "remove-shift", "assign", "cash-received", "cancel-draft", "management-link", "cancel", "refund", "decision"]);
 
-const employeeActions = new Set(["my-notifications", "update-shift", "add-availability", "withdraw-shift", "progress", "add-contractor-zips", "remove-contractor-zip"]);
+const employeeActions = new Set(["my-notifications", "my-password", "update-shift", "add-availability", "withdraw-shift", "progress", "add-contractor-zips", "remove-contractor-zip"]);
 
 function ownedBy(user: User) {
   return or(eq(bookings.customerId, user.id), user.emailVerifiedAt
@@ -157,7 +158,15 @@ export async function applyOperation(user: User, raw: unknown) {
   if ("smsConsent" in input && input.smsConsent && !input.phone) throw new PortalError("Enter a phone number before enabling SMS.", 422);
   let assignmentToNotify: string | undefined;
   let customerToNotify: string | undefined;
-  const passwordHash = input.action === "employee-password" ? await hashPassword(input.password) : null;
+  if (input.action === "my-password") {
+    if (input.password !== input.confirmPassword) throw new PortalError("New passwords do not match.", 422);
+    if (user.passwordHash) {
+      if (!await verifyEmployeeCurrentPassword(user.email, user.passwordHash, input.currentPassword)) {
+        throw new PortalError("Current password is incorrect, or too many attempts. Try again later.", 403);
+      }
+    } else if (!user.emailVerifiedAt) throw new PortalError("Ask an admin to set your initial password.", 403);
+  }
+  const passwordHash = input.action === "employee-password" || input.action === "my-password" ? await hashPassword(input.password) : null;
   await getDb().transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('tidy-operations', 0))`);
     const [actor] = await tx.select({ role: users.role }).from(users).where(and(eq(users.id, user.id), eq(users.active, true))).for("share");
@@ -236,7 +245,20 @@ export async function applyOperation(user: User, raw: unknown) {
       case "employee-contact":
       case "my-notifications": {
         const id = input.action === "employee-contact" ? input.employeeId : user.id;
+        const [target] = await db.select().from(users).where(and(eq(users.id, id), eq(users.role, "employee"))).for("update");
+        if (!target) throw new PortalError("Contractor was not found.", 404);
+        const email = input.action === "employee-contact" ? input.email : undefined;
+        const emailChanged = Boolean(email && email !== target.email);
+        if (emailChanged && email) {
+          const [existing] = await db.select({ id: users.id }).from(users).where(eq(users.email, email));
+          if (existing) throw new PortalError("This email already belongs to another account.");
+          // Revoke outstanding sessions, sign-in links and device registrations when the login identity changes.
+          await db.delete(sessions).where(eq(sessions.userId, id));
+          await db.delete(employeePushSubscriptions).where(eq(employeePushSubscriptions.employeeId, id));
+          await db.delete(loginLinks).where(inArray(loginLinks.email, [target.email, email, "staff-password:" + target.email, "staff-password:" + email]));
+        }
         const [employee] = await db.update(users).set({
+          ...(emailChanged && email ? { email, emailVerifiedAt: null } : {}),
           ...(input.displayName !== undefined ? { contractorDisplayName: input.displayName || null } : {}),
           contractorPhone: input.phone || null, contractorSmsConsent: input.smsConsent,
         }).where(and(eq(users.id, id), eq(users.role, "employee"))).returning({ id: users.id });
@@ -264,14 +286,17 @@ export async function applyOperation(user: User, raw: unknown) {
         if (!employee) throw new PortalError("Contractor was not found.", 404);
         break;
       }
-      case "employee-password": {
+      case "employee-password":
+      case "my-password": {
+        const self = input.action === "my-password";
         const [employee] = await db.update(users).set({ passwordHash }).where(and(
-          eq(users.id, input.employeeId), eq(users.role, "employee"),
+          eq(users.id, self ? user.id : input.employeeId), eq(users.role, "employee"),
+          self ? and(eq(users.email, user.email), user.passwordHash ? eq(users.passwordHash, user.passwordHash) : isNull(users.passwordHash)) : undefined,
         )).returning({ id: users.id, email: users.email });
-        if (!employee) throw new PortalError("Contractor was not found.", 404);
+        if (!employee) throw new PortalError(self ? "Account credentials changed. Sign in again." : "Contractor was not found.", 409);
         await db.delete(sessions).where(eq(sessions.userId, employee.id));
         await db.delete(employeePushSubscriptions).where(eq(employeePushSubscriptions.employeeId, employee.id));
-        await db.delete(loginLinks).where(eq(loginLinks.email, "staff-password:" + employee.email));
+        await db.delete(loginLinks).where(inArray(loginLinks.email, [employee.email, "staff-password:" + employee.email]));
         break;
       }
       case "employee-state": {

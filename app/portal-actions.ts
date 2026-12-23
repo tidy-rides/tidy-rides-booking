@@ -1,9 +1,10 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
 import { bookingConfig } from "@/lib/booking/config";
 import { minorAmount } from "@/lib/booking/price";
-import { currentUser } from "@/lib/auth/session";
+import { currentUser, signOut } from "@/lib/auth/session";
 import { applyOperation, PortalError } from "@/lib/portal/operations";
 
 export async function submitOperation(_: { message: string; ok?: boolean }, form: FormData) {
@@ -33,6 +34,7 @@ export async function submitOperation(_: { message: string; ok?: boolean }, form
       }
     }
     await applyOperation(user, input);
+    if (input.action === "my-password") await signOut();
     revalidatePath("/" + user.role);
     if (form.get("action") === "progress") {
       revalidatePath("/admin");
@@ -43,8 +45,9 @@ export async function submitOperation(_: { message: string; ok?: boolean }, form
       revalidatePath("/book");
       revalidatePath("/embed/book");
     }
-    return { message: "Saved.", ok: true };
   } catch (error) {
     return { message: error instanceof PortalError ? error.message : "Unable to save your changes. Try again." };
   }
+  if (input.action === "my-password") redirect("/employee/login?password=changed");
+  return { message: "Saved.", ok: true };
 }
