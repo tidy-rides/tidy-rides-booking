@@ -1,11 +1,14 @@
 import { createHash, randomBytes } from "node:crypto";
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
+import { z } from "zod";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { getDb } from "@/lib/db";
 import { bookings, users } from "@/lib/db/schema";
 import { appOrigin, emailEnabled, sendEmail } from "@/lib/integrations/providers";
 import { loginLinks, sessions } from "./schema";
+import { employeePushSubscriptions } from "@/lib/db/operations";
+import { pushDeviceCookie } from "./push-device";
 
 const cookieName = "tidy_session";
 const lifetime = 7 * 24 * 60 * 60;
@@ -65,12 +68,21 @@ export async function finishLogin(value: string) {
     return verified;
   });
   if (!user) return null;
-  await setSessionCookie(secret);
+  await setSessionCookie(secret, user.id);
   return user;
 }
 
-async function setSessionCookie(secret: string) {
-  (await cookies()).set(cookieName, secret, {
+async function setSessionCookie(secret: string, userId: string) {
+  const store = await cookies();
+  const device = z.uuid().safeParse(store.get(pushDeviceCookie)?.value);
+  if (device.success) {
+    const [registered] = await getDb().select().from(employeePushSubscriptions).where(eq(employeePushSubscriptions.id, device.data));
+    if (registered && registered.employeeId !== userId) {
+      await getDb().delete(employeePushSubscriptions).where(and(eq(employeePushSubscriptions.id, device.data), eq(employeePushSubscriptions.employeeId, registered.employeeId)));
+      store.delete(pushDeviceCookie);
+    }
+  }
+  store.set(cookieName, secret, {
     httpOnly: true, sameSite: "lax", path: "/", secure: appOrigin()?.startsWith("https:") ?? true, maxAge: lifetime,
   });
 }
@@ -88,7 +100,7 @@ export async function startPasswordSession(userId: string, employeeHash?: string
     });
     return true;
   });
-  if (created) await setSessionCookie(secret);
+  if (created) await setSessionCookie(secret, userId);
   return created;
 }
 
@@ -102,7 +114,7 @@ export async function currentUser() {
 
 export async function requireRole(role: typeof users.$inferSelect.role) {
   const user = await currentUser();
-  if (!user) redirect("/sign-in");
+  if (!user) redirect(role === "employee" ? "/employee/login" : "/sign-in");
   if (user.role !== role) redirect("/" + user.role);
   return user;
 }
@@ -110,6 +122,13 @@ export async function requireRole(role: typeof users.$inferSelect.role) {
 export async function signOut() {
   const store = await cookies();
   const value = store.get(cookieName)?.value;
-  if (value) await getDb().delete(sessions).where(eq(sessions.digest, hash(value)));
+  const device = z.uuid().safeParse(store.get(pushDeviceCookie)?.value);
+  if (value || device.success) {
+    await getDb().transaction(async (tx) => {
+      if (device.success) await tx.delete(employeePushSubscriptions).where(eq(employeePushSubscriptions.id, device.data));
+      if (value) await tx.delete(sessions).where(eq(sessions.digest, hash(value)));
+    });
+  }
+  store.delete(pushDeviceCookie);
   store.delete(cookieName);
 }

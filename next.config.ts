@@ -22,6 +22,14 @@ const config: NextConfig = {
     return [
       framePolicy("/:path*", "'none'"),
       framePolicy("/embed/book", embedOrigins.join(" ") || "'none'"),
+      { source: "/:privatePage(manage-booking|pay-booking)", headers: [
+        { key: "Cache-Control", value: "private, no-store" },
+        { key: "X-Robots-Tag", value: "noindex, nofollow" },
+      ] },
+      { source: "/employee-sw.js", headers: [
+        { key: "Cache-Control", value: "no-cache, no-store, must-revalidate" },
+        { key: "Content-Type", value: "application/javascript; charset=utf-8" },
+      ] },
     ];
   },
 };

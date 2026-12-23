@@ -1,0 +1,28 @@
+import assert from "node:assert/strict";
+import { confirmationMessage, morningMessage, pickupMorning, pickupHour, progressMessage, reviewAfternoon, hourMessage, reviewMessage } from "../lib/booking/customer-messages.ts";
+import { newManagementToken, managementDigest, validManagementToken, managementLinkActive } from "../lib/booking/manage-token.ts";
+
+process.env.BOOKING_TIME_ZONE = "America/Los_Angeles";
+process.env.BOOKING_MORNING_REMINDER_HOUR = "8";
+process.env.BOOKING_REVIEW_HOUR = "14";
+const pickup = new Date("2026-03-09T01:00:00.000Z"); // 6 pm Pacific, after DST change
+const dropoff = new Date("2026-03-09T16:00:00.000Z"); // 9 am Pacific next day
+assert.equal(pickupMorning(pickup).toISOString(), "2026-03-08T15:00:00.000Z");
+assert.equal(pickupHour(pickup).toISOString(), "2026-03-09T00:00:00.000Z");
+assert.equal(reviewAfternoon(dropoff).toISOString(), "2026-03-09T21:00:00.000Z");
+assert.equal(reviewAfternoon(new Date("2026-03-09T22:00:00Z")).toISOString(), "2026-03-10T21:00:00.000Z");
+assert.match(morningMessage(pickup).body, /this evening at 6:00 PM PDT/);
+assert.match(hourMessage("Alex").body, /specialist, Alex, is scheduled/);
+assert.doesNotMatch(hourMessage(null).body, /undefined|null|\[Provider Name\]/);
+assert.match(progressMessage(3, null, dropoff, pickup).body, /tomorrow morning/);
+assert.match(progressMessage(3, null, pickup, dropoff).body, /on its way back/);
+assert.equal(progressMessage(2, null, dropoff, pickup), null);
+assert.match(reviewMessage().body, /https:\/\/www.google.com\/maps\/place\/Tidy\+Rides\+LLC/);
+const token = newManagementToken();
+assert.ok(validManagementToken(token));
+assert.notEqual(token, newManagementToken());
+assert.equal(managementDigest(token).length, 64);
+assert.ok(managementLinkActive(dropoff, new Date("2026-04-08T15:59:59Z")));
+assert.equal(managementLinkActive(dropoff, new Date("2026-04-08T16:00:00Z")), false);
+assert.match(confirmationMessage(pickup, dropoff, "https://example.test/manage-booking#" + token).body, /Pick-up: Mar 8, 2026 at 6:00 PM PDT\nDrop-off: Mar 9, 2026 by 9:00 AM PDT/);
+console.log("Passed customer message templates, business-time-zone/DST timing and capability token expiry.");

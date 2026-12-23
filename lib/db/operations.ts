@@ -4,6 +4,12 @@ import { appointmentWindows, bookings, users } from "./schema";
 
 const bytea = customType<{ data: Buffer }>({ dataType: () => "bytea" });
 
+// Private capability storage, queried only by authorized admin views and notification generation.
+export const bookingLinkTokens = pgTable("booking_link_tokens", {
+  bookingId: uuid("booking_id").primaryKey().references(() => bookings.id, { onDelete: "cascade" }),
+  token: text().notNull().unique(),
+});
+
 export const pickupPhotos = pgTable("pickup_photos", {
   bookingId: uuid("booking_id").primaryKey().references(() => bookings.id, { onDelete: "cascade" }),
   jpeg: bytea("jpeg").notNull(),
@@ -36,13 +42,24 @@ export const changes = pgTable("booking_changes", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [uniqueIndex("one_pending_change").on(t.bookingId).where(sql`${t.status} = 'pending'`)]);
 
-export const notificationChannel = pgEnum("notification_channel", ["email", "sms"]);
+export const employeePushSubscriptions = pgTable("employee_push_subscriptions", {
+  id: uuid().defaultRandom().primaryKey(),
+  employeeId: uuid("employee_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  endpoint: text().notNull().unique(),
+  p256dh: text().notNull(),
+  auth: text().notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [index("employee_push_subscription_owner").on(t.employeeId)]);
+
+export const notificationChannel = pgEnum("notification_channel", ["email", "sms", "push"]);
 export const notifications = pgTable("notifications", {
   id: uuid().defaultRandom().primaryKey(),
   bookingId: uuid("booking_id").notNull().references(() => bookings.id),
   event: text().notNull(),
   channel: notificationChannel().notNull(),
   recipient: text().notNull(),
+  contractorId: uuid("contractor_id").references(() => users.id),
+  assignmentVersion: integer("assignment_version"),
   subject: text().notNull(),
   body: text().notNull(),
   attempts: integer().notNull().default(0),

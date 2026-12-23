@@ -6,8 +6,15 @@ import { adminPasswordEnabled } from "@/lib/auth/admin-password";
 import { pickupAndDeliveryService } from "@/lib/booking/fulfillment";
 import { currentUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db";
-import { changes, contractorZips } from "@/lib/db/operations";
+import { changes, contractorZips, bookingLinkTokens } from "@/lib/db/operations";
 import { appointmentWindows, bookings, catalog, catalogItemExtras, users } from "@/lib/db/schema";
+import { listCatalog, listItemExtras } from "@/lib/booking/service";
+import { paymentMethods, stripePublishableKey } from "@/lib/integrations/payments";
+import { smsEnabled, appOrigin } from "@/lib/integrations/providers";
+import { managementLinkActive } from "@/lib/booking/manage-token";
+import { BookingForm } from "@/components/booking-form";
+import { PrivateLink } from "@/components/portal/private-link";
+import "@/components/booking.css";
 import { portalBookings } from "@/lib/portal/operations";
 import { BookingCard } from "@/components/portal/booking";
 import { OperationForm } from "@/components/portal/form";
@@ -62,7 +69,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<Adm
   const query = await searchParams;
   const selected = query.module ?? "dashboard";
   return <AdminShell selected={selected} email={user.email}>
-    {selected === "jobs" ? <Jobs user={user} page={pageNumber(query.page)} />
+    {selected === "create-booking" ? <CreateBooking />
+      : selected === "jobs" ? <Jobs user={user} page={pageNumber(query.page)} />
       : selected === "requests" ? <Requests />
       : selected === "contractors" ? <Contractors />
       : selected === "schedule" || selected === "windows" ? <AdminSchedule module={selected} query={query} />
@@ -73,15 +81,30 @@ export default async function Page({ searchParams }: { searchParams: Promise<Adm
   </AdminShell>;
 }
 
+async function CreateBooking() {
+  const config = bookingConfig();
+  const [catalog, extraAssignments] = await Promise.all([listCatalog(), listItemExtras()]);
+  const ready = config && ["service", "item"].every((kind) => catalog.some((row) => row.kind === kind));
+  return <Panel title="Create booking">
+    {ready ? <div className="tidy-booking"><BookingForm admin config={config} catalog={catalog} extraAssignments={extraAssignments}
+      methods={{ cash: true, card: paymentMethods().card && Boolean(stripePublishableKey()) }} smsAvailable={smsEnabled()} /></div>
+      : <p className="text-sm text-muted">Configure the catalog and booking settings before creating a booking.</p>}
+  </Panel>;
+}
+
 function getStaff() {
   return getDb().select({
     id: users.id, email: users.email, active: users.active, hasPassword: users.passwordHash,
     priority: users.dispatchPriority, share: users.payoutBasisPoints,
+    displayName: users.contractorDisplayName, phone: users.contractorPhone, smsConsent: users.contractorSmsConsent,
   }).from(users).where(eq(users.role, "employee")).orderBy(asc(users.email));
 }
 
 async function Jobs({ user, page }: { user: NonNullable<Awaited<ReturnType<typeof currentUser>>>; page: number }) {
   const [staff, jobs] = await Promise.all([getStaff(), portalBookings(user, 21, (page - 1) * 20)]);
+  const links = jobs.length ? await getDb().select().from(bookingLinkTokens).where(inArray(bookingLinkTokens.bookingId, jobs.map(({ booking }) => booking.id))) : [];
+  const byBooking = new Map(links.map(({ bookingId, token }) => [bookingId, token]));
+  const origin = appOrigin();
   const zips = [...new Set(jobs.map(({ booking, window }) => booking.serviceZip ?? window.zip))];
   const coverage = zips.length ? await getDb().select().from(contractorZips).where(inArray(contractorZips.zip, zips)) : [];
   const staffByZip = new Map<string, Set<string>>();
@@ -92,6 +115,7 @@ async function Jobs({ user, page }: { user: NonNullable<Awaited<ReturnType<typeo
   }
   const staffed = staffCapacityEnabled();
   return <Panel id="jobs" title="Bookings">
+      <a href="/admin?module=create-booking" className="mb-4 inline-block rounded-lg bg-ink px-4 py-2 font-semibold text-cream">Create booking</a>
       {!jobs.length && <p className="text-muted">No bookings on this page.</p>}
       {jobs.slice(0, 20).map(({ booking, window }) => {
         const covering = staffByZip.get(booking.serviceZip ?? window.zip);
@@ -99,6 +123,23 @@ async function Jobs({ user, page }: { user: NonNullable<Awaited<ReturnType<typeo
         const assigned = staff.find(({ id }) => id === booking.employeeId);
         const selected = options.some(({ id }) => id === booking.employeeId) ? booking.employeeId! : "";
         return <BookingCard key={booking.id} booking={booking} window={window} showContact showPayment>
+        {booking.adminCreated && booking.status === "awaiting_payment" && <p className="text-sm font-medium">Draft · Timeslot reserved until payment or cancellation.</p>}
+        {origin && managementLinkActive(window.endsAt) && <details className="rounded-lg border border-edge p-3">
+          <summary className="cursor-pointer text-sm font-medium">Private customer links</summary>
+          <div className="mt-3 grid gap-4">
+            {byBooking.has(booking.id) ? <>
+              <PrivateLink url={origin + "/manage-booking#" + byBooking.get(booking.id)} label="Reschedule / cancel link" />
+              {booking.adminCreated && booking.paymentMethod === "card" && booking.status === "awaiting_payment" && window.startsAt > new Date() &&
+                <PrivateLink url={origin + "/pay-booking#" + byBooking.get(booking.id)} label="Customer payment link" />}
+              <p className="text-xs text-muted">Share only with the customer.</p>
+            </> : <OperationForm operation="management-link" label="Create or recover management link"><input type="hidden" name="bookingId" value={booking.id} /></OperationForm>}
+          </div>
+        </details>}
+        {booking.adminCreated && booking.status === "awaiting_payment" && <details className="rounded-lg border border-edge p-3">
+          <summary className="cursor-pointer text-sm font-medium">Cancel draft</summary>
+          <p className="my-3 text-sm text-muted">Release the reserved timeslot and invalidate any outstanding card payment.</p>
+          <OperationForm operation="cancel-draft" label="Cancel draft and release timeslot"><input type="hidden" name="bookingId" value={booking.id} /></OperationForm>
+        </details>}
         {assigned && <p className="text-sm text-muted">Assigned to {assigned.email}</p>}
         {booking.status === "confirmed" && window.endsAt > new Date() && (options.length || !staffed ? <OperationForm operation="assign" label="Save assignment">
           <input type="hidden" name="bookingId" value={booking.id} />
@@ -116,7 +157,7 @@ async function Jobs({ user, page }: { user: NonNullable<Awaited<ReturnType<typeo
         </details>}
         <div className="flex flex-wrap gap-3">
           {booking.paymentMethod === "cash" && booking.paymentStatus === "due" && booking.status !== "cancelled" &&
-            <OperationForm operation="cash-received" label="Record cash received">
+            <OperationForm operation="cash-received" label={booking.adminCreated ? "Record offline payment and confirm" : "Record cash received"}>
               <input type="hidden" name="bookingId" value={booking.id} />
             </OperationForm>}
           {booking.status === "cancelled" && booking.paymentMethod === "card" && ["paid", "partially_refunded"].includes(booking.paymentStatus) &&
@@ -162,12 +203,22 @@ async function Contractors() {
     <h3 className="mb-3 font-semibold">Add contractor</h3>
           <OperationForm operation="employee" label="Add contractor">
             <Input name="email" label="Contractor email" type="email" required />
+            <Input name="displayName" label="Customer-facing name" maxLength={100} />
+            <Input name="phone" label="Contractor phone number (optional)" type="tel" autoComplete="tel" placeholder="(555) 123-4567" maxLength={32} />
+            <label className="flex gap-2 text-sm"><input type="checkbox" name="smsConsent" /> Contractor agreed to receive assignment SMS notifications</label>
           </OperationForm>
           <div className="mt-4 grid gap-2">
             {staff.map((employee) => <details key={employee.id} className="rounded-lg border border-edge p-3">
               <summary className="cursor-pointer break-all text-sm font-medium">
                 {employee.email} · {employee.active ? "Active" : "Inactive"} · Priority {employee.priority ?? "unset"} · {employee.share === null ? "Share unset" : employee.share / 100 + "% share"}
               </summary>
+              <OperationForm operation="employee-contact" label="Save notification contact" className="mt-3">
+                <Input name="displayName" label="Customer-facing name" defaultValue={employee.displayName ?? ""} maxLength={100} />
+                <input type="hidden" name="employeeId" value={employee.id} />
+                <p className="text-sm text-muted">Assignment emails go to {employee.email}.</p>
+                <Input name="phone" label="Contractor phone number" type="tel" autoComplete="tel" defaultValue={employee.phone ?? ""} maxLength={32} />
+                <label className="flex gap-2 text-sm"><input type="checkbox" name="smsConsent" defaultChecked={employee.smsConsent} /> Contractor agreed to receive assignment SMS notifications</label>
+              </OperationForm>
               <OperationForm operation="employee-settings" label="Save priority and share" className="mt-3">
                 <input type="hidden" name="employeeId" value={employee.id} />
                 <div className="grid gap-3 sm:grid-cols-2">

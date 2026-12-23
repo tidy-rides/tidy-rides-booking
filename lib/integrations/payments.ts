@@ -1,9 +1,10 @@
 import Stripe from "stripe";
 import { z } from "zod";
-import { and, asc, eq, gt, isNull, isNotNull, lt } from "drizzle-orm";
+import { and, asc, eq, gt, isNull, isNotNull, lt, or } from "drizzle-orm";
 import { getDb } from "@/lib/db";
-import { bookings } from "@/lib/db/schema";
-import { queueNotification } from "./notifications";
+import { appointmentWindows, bookings } from "@/lib/db/schema";
+import { dispatchBookingNotifications, queueContractorAssignment, queueCustomerConfirmation } from "./notifications";
+import { managementDigest } from "@/lib/booking/manage-token";
 import { appOrigin } from "./providers";
 
 export function paymentMethods() {
@@ -100,15 +101,79 @@ export async function directPayment(booking: typeof bookings.$inferSelect) {
     ? { paymentIntentClientSecret: intent.client_secret } : null;
 }
 
+type Transaction = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
+export class DraftPaymentError extends Error {
+  constructor(message: string, readonly status = 409) { super(message); }
+}
+
+// The payment-start marker is committed before any provider request. Hold the booking
+// row lock while resolving/creating the intent so cancellation and retries serialize.
+export async function resolveAdminDraftIntent(tx: Transaction, booking: typeof bookings.$inferSelect) {
+  const stripe = stripeClient();
+  if (!booking.adminCreated || booking.paymentMethod !== "card" || !booking.adminPaymentStartedAt) throw new DraftPaymentError("This draft has no payment attempt.");
+  let intent: Stripe.PaymentIntent | undefined;
+  if (booking.stripePaymentIntent) intent = await stripe.paymentIntents.retrieve(booking.stripePaymentIntent);
+  else {
+    const previous = await stripe.paymentIntents.list({ created: { gte: Math.floor(booking.adminPaymentStartedAt.getTime() / 1000) - 120 } }).autoPagingToArray({ limit: 1000 });
+    const matching = previous.filter((item) => item.metadata.bookingId === booking.id && item.metadata.paymentFlow === "direct");
+    if (matching.length > 1 || (!matching.length && previous.length >= 1000)) throw new DraftPaymentError("Payment history needs review before continuing.");
+    intent = matching[0] ?? await stripe.paymentIntents.create({
+      amount: booking.total, currency: booking.currency.toLowerCase(), allowed_payment_method_types: ["card"],
+      metadata: { bookingId: booking.id, paymentFlow: "direct" }, description: "Tidy Rides cleaning",
+    }, { idempotencyKey: "payment/booking/" + booking.id });
+  }
+  if (intent.metadata.bookingId !== booking.id || intent.metadata.paymentFlow !== "direct" ||
+      intent.amount !== booking.total || intent.currency !== booking.currency.toLowerCase()) throw new DraftPaymentError("Payment details need review.");
+  await tx.update(bookings).set({ stripePaymentIntent: intent.id }).where(eq(bookings.id, booking.id));
+  return intent;
+}
+
+export async function startAdminDraftPayment(token: string) {
+  if (!paymentMethods().card || !stripePublishableKey()) throw new DraftPaymentError("Card payments are unavailable.", 503);
+  const digest = managementDigest(token);
+  const db = getDb();
+  await db.transaction(async (tx) => {
+    const [booking] = await tx.select().from(bookings).where(eq(bookings.managementDigest, digest)).for("update");
+    if (!booking?.adminCreated || booking.paymentMethod !== "card") throw new DraftPaymentError("Invalid payment link.", 404);
+    if (booking.status !== "awaiting_payment") throw new DraftPaymentError("This booking is no longer awaiting payment.");
+    const [window] = await tx.select().from(appointmentWindows).where(eq(appointmentWindows.id, booking.windowId));
+    if (window.startsAt <= new Date()) throw new DraftPaymentError("The appointment time has passed. Contact Tidy Rides.");
+    await tx.update(bookings).set({ termsAcceptedAt: booking.termsAcceptedAt ?? new Date(), adminPaymentStartedAt: booking.adminPaymentStartedAt ?? new Date() }).where(eq(bookings.id, booking.id));
+  });
+  const intent = await db.transaction(async (tx) => {
+    const [booking] = await tx.select().from(bookings).where(eq(bookings.managementDigest, digest)).for("update");
+    if (!booking?.adminCreated || booking.status !== "awaiting_payment" || booking.paymentMethod !== "card") throw new DraftPaymentError("This booking is no longer awaiting payment.");
+    return resolveAdminDraftIntent(tx, booking);
+  });
+  await reconcileDirectPayment(intent);
+  if (intent.status === "succeeded" || intent.status === "processing") return { paymentPending: true, paid: intent.status === "succeeded" };
+  if (["requires_payment_method", "requires_confirmation", "requires_action"].includes(intent.status) && intent.client_secret) return { clientSecret: intent.client_secret };
+  throw new DraftPaymentError("This payment is unavailable. Contact Tidy Rides.");
+}
+
+export async function cancelAdminDraftPayment(tx: Transaction, booking: typeof bookings.$inferSelect) {
+  if (booking.paymentMethod !== "card" || !booking.adminPaymentStartedAt) return;
+  const stripe = stripeClient();
+  const intent = await resolveAdminDraftIntent(tx, booking);
+  if (intent.status === "succeeded") throw new DraftPaymentError("Payment has succeeded. Refresh the booking before cancelling.");
+  if (intent.status !== "canceled") {
+    const cancelled = await stripe.paymentIntents.cancel(intent.id);
+    if (cancelled.status !== "canceled") throw new DraftPaymentError("Payment could not be cancelled safely. The slot remains reserved.");
+  }
+}
+
 export async function reconcileDirectPayment(intent: Stripe.PaymentIntent) {
   const bookingId = z.uuid().safeParse(intent.metadata?.bookingId);
   if (!bookingId.success || intent.metadata.paymentFlow !== "direct" ||
       !["succeeded", "canceled"].includes(intent.status)) return;
+  let notifyBooking: string | undefined;
+  let notifyContractor = false;
   await getDb().transaction(async (tx) => {
     const [booking] = await tx.select().from(bookings).where(eq(bookings.id, bookingId.data)).for("update");
     if (!booking || booking.paymentMethod !== "card" || booking.status !== "awaiting_payment" || booking.stripeSessionId ||
         (booking.stripePaymentIntent && booking.stripePaymentIntent !== intent.id) ||
-        booking.total !== intent.amount || booking.currency.toLowerCase() !== intent.currency) return;
+        booking.total !== intent.amount || booking.currency.toLowerCase() !== intent.currency ||
+        (booking.adminCreated && !booking.termsAcceptedAt)) return;
     if (intent.status === "canceled") {
       await tx.update(bookings).set({ status: "cancelled", paymentStatus: "expired", stripePaymentIntent: intent.id })
         .where(eq(bookings.id, booking.id));
@@ -116,9 +181,12 @@ export async function reconcileDirectPayment(intent: Stripe.PaymentIntent) {
       const [paid] = await tx.update(bookings).set({
         status: "confirmed", paymentStatus: "paid", paidAt: new Date(), stripePaymentIntent: intent.id,
       }).where(eq(bookings.id, booking.id)).returning();
-      await queueNotification(tx, paid, "confirmed", "Your payment was received and your cleaning is booked.");
+      await queueCustomerConfirmation(tx, paid);
+      notifyContractor = await queueContractorAssignment(tx, paid);
+      notifyBooking = paid.id;
     }
   });
+  if (notifyBooking) dispatchBookingNotifications(notifyBooking, notifyContractor);
 }
 
 async function checkDirectPayment(stripe: Stripe, intent: Stripe.PaymentIntent, expired: boolean) {
@@ -135,6 +203,8 @@ export async function reconcileCheckout(session: Stripe.Checkout.Session) {
   if (!bookingId.success || session.client_reference_id !== bookingId.data ||
       !["complete", "expired"].includes(session.status ?? "")) return;
   const paymentIntent = typeof session.payment_intent === "string" ? session.payment_intent : session.payment_intent?.id;
+  let notifyBooking: string | undefined;
+  let notifyContractor = false;
   await getDb().transaction(async (tx) => {
     const [booking] = await tx.select().from(bookings).where(eq(bookings.id, bookingId.data)).for("update");
     if (!booking || booking.paymentMethod !== "card" || booking.status !== "awaiting_payment" ||
@@ -148,9 +218,12 @@ export async function reconcileCheckout(session: Stripe.Checkout.Session) {
         status: "confirmed", paymentStatus: "paid", paidAt: new Date(),
         stripeSessionId: session.id, stripePaymentIntent: paymentIntent,
       }).where(eq(bookings.id, booking.id)).returning();
-      await queueNotification(tx, paid, "confirmed", "Your payment was received and your cleaning is booked.");
+      await queueCustomerConfirmation(tx, paid);
+      notifyContractor = await queueContractorAssignment(tx, paid);
+      notifyBooking = paid.id;
     }
   });
+  if (notifyBooking) dispatchBookingNotifications(notifyBooking, notifyContractor);
 }
 
 export async function reconcileRefund(charge: Stripe.Charge) {
@@ -171,7 +244,7 @@ export async function reconcileExpiredCheckouts() {
   )).orderBy(asc(bookings.checkoutExpiresAt)).limit(10);
   const activeDirect = await db.select().from(bookings).where(and(
     eq(bookings.status, "awaiting_payment"), isNull(bookings.stripeSessionId), isNotNull(bookings.stripePaymentIntent),
-    gt(bookings.checkoutExpiresAt, new Date()),
+    or(gt(bookings.checkoutExpiresAt, new Date()), and(eq(bookings.adminCreated, true), isNull(bookings.checkoutExpiresAt))),
   )).orderBy(asc(bookings.checkoutExpiresAt)).limit(10);
   const stripe = stripeClient();
   const expiredIds = new Set(stale.map(({ id }) => id));

@@ -7,14 +7,17 @@ import { getDb } from "@/lib/db";
 import { appointmentWindows, bookings, catalog, catalogItemExtras, serviceAreas, users } from "@/lib/db/schema";
 import { maxTip } from "@/lib/booking/price";
 import { jobSteps, pickupPhotoMaxBytes, pickupPhotoStep } from "@/lib/booking/progress";
-import { changes, contractorZips, pickupPhotos, shifts } from "@/lib/db/operations";
-import { queueNotification } from "@/lib/integrations/notifications";
-import { stripeClient } from "@/lib/integrations/payments";
+import { changes, contractorZips, pickupPhotos, shifts, employeePushSubscriptions } from "@/lib/db/operations";
+import { dispatchBookingNotifications, queueContractorAssignment, queueNotification, queueCustomerProgress, queueCustomerReminders, queueCustomerConfirmation } from "@/lib/integrations/notifications";
+import { cancelAdminDraftPayment, DraftPaymentError, stripeClient } from "@/lib/integrations/payments";
 import { allUsZipsEnabled, customerZip, nationwideWindowZip, windowMatchesZip } from "@/lib/booking/coverage";
 import { staffCapacityEnabled, staffForWindow } from "@/lib/booking/staffing";
 import { nextCleaning } from "@/lib/booking/recurrence";
 import { appOrigin } from "@/lib/integrations/providers";
+import { ensureBookingLink } from "@/lib/booking/booking-links";
+import { managementDigest, managementLinkActive } from "@/lib/booking/manage-token";
 import { businessTime } from "./time";
+import { normalizePhoneNumber, isSmsPhoneNumber } from "@/lib/booking/phone";
 
 const uuid = z.uuid();
 const zip = customerZip;
@@ -49,6 +52,9 @@ const tipPresets = z.union([
     .transform((value) => value.trim() ? value.split(",").map(Number) : [])
     .pipe(z.array(z.number().int().positive().max(maxTip)).max(6)),
 ]).default([1000, 1500, 2000]);
+const contractorPhone = z.string().trim().max(32).transform(normalizePhoneNumber)
+  .refine((value) => value === "" || isSmsPhoneNumber(value), "Enter a valid phone number.");
+const contact = { displayName: z.string().trim().max(100).refine((value) => !value || /^[\p{L}\p{M}][\p{L}\p{M} .’'\-]*$/u.test(value)).optional(), phone: contractorPhone.default(""), smsConsent: z.boolean().default(false) };
 const range = { startsAt: date, endsAt: date };
 const schemas = z.discriminatedUnion("action", [
   z.object({ action: z.literal("catalog"), id: uuid.or(z.literal("")).optional(),
@@ -57,7 +63,9 @@ const schemas = z.discriminatedUnion("action", [
   z.object({ action: z.literal("item-extras"), itemId: uuid, extraIds: z.array(uuid).max(250) }),
   z.object({ action: z.literal("window"), zip: zip.or(z.literal(nationwideWindowZip)), serviceId: uuid, capacity: quantity, ...range }),
   z.object({ action: z.literal("window-settings"), id: uuid, capacity: quantity, active: z.boolean() }),
-  z.object({ action: z.literal("employee"), email: z.string().trim().toLowerCase().pipe(z.email().max(254)) }),
+  z.object({ action: z.literal("employee"), email: z.string().trim().toLowerCase().pipe(z.email().max(254)), ...contact }),
+  z.object({ action: z.literal("employee-contact"), employeeId: uuid, ...contact }),
+  z.object({ action: z.literal("my-notifications"), ...contact }),
   z.object({ action: z.literal("employee-password"), employeeId: uuid, password: z.string().min(14).max(256) }),
   z.object({ action: z.literal("employee-state"), employeeId: uuid, active: z.boolean() }),
   z.object({ action: z.literal("add-contractor-zips"), zips: z.string().trim().min(1).max(1500)
@@ -72,6 +80,8 @@ const schemas = z.discriminatedUnion("action", [
   z.object({ action: z.literal("assign"), bookingId: uuid, employeeId: uuid.or(z.literal("")) }),
   z.object({ action: z.literal("progress"), bookingId: uuid, step: z.coerce.number().int().min(1).max(jobSteps.length), photo: z.string().max(4 * Math.ceil(pickupPhotoMaxBytes / 3)).optional() }),
   z.object({ action: z.literal("cash-received"), bookingId: uuid }),
+  z.object({ action: z.literal("cancel-draft"), bookingId: uuid }),
+  z.object({ action: z.literal("management-link"), bookingId: uuid }),
   z.object({ action: z.literal("cancel"), bookingId: uuid, reason: z.string().trim().min(1).max(500) }),
   z.object({ action: z.literal("refund"), bookingId: uuid }),
   z.object({ action: z.literal("change"), bookingId: uuid, windowId: uuid.or(z.literal("")), reason: z.string().trim().min(1).max(500) }),
@@ -82,9 +92,9 @@ export class PortalError extends Error {
 }
 
 type User = typeof users.$inferSelect;
-const adminActions = new Set(["catalog", "item-extras", "window", "window-settings", "employee", "employee-password", "employee-state", "employee-settings", "shift", "remove-shift", "assign", "cash-received", "cancel", "refund", "decision"]);
+const adminActions = new Set(["catalog", "item-extras", "window", "window-settings", "employee", "employee-contact", "employee-password", "employee-state", "employee-settings", "shift", "remove-shift", "assign", "cash-received", "cancel-draft", "management-link", "cancel", "refund", "decision"]);
 
-const employeeActions = new Set(["update-shift", "add-availability", "withdraw-shift", "progress", "add-contractor-zips", "remove-contractor-zip"]);
+const employeeActions = new Set(["my-notifications", "update-shift", "add-availability", "withdraw-shift", "progress", "add-contractor-zips", "remove-contractor-zip"]);
 
 function ownedBy(user: User) {
   return or(eq(bookings.customerId, user.id), user.emailVerifiedAt
@@ -92,11 +102,45 @@ function ownedBy(user: User) {
 }
 
 export function portalBookings(user: User, limit = 50, offset = 0) {
-  const filter = user.role === "employee" ? eq(bookings.employeeId, user.id)
+  const filter = user.role === "employee" ? and(eq(bookings.employeeId, user.id), ne(bookings.status, "awaiting_payment"))
     : user.role === "customer" ? ownedBy(user) : undefined;
   return getDb().select({ booking: bookings, window: appointmentWindows }).from(bookings)
     .innerJoin(appointmentWindows, eq(bookings.windowId, appointmentWindows.id)).where(filter)
     .orderBy(desc(appointmentWindows.startsAt), asc(bookings.id)).limit(limit).offset(offset);
+}
+
+type Transaction = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
+type ChangeInput = { windowId: string; reason: string };
+async function submitBookingChange(db: Transaction, booking: typeof bookings.$inferSelect, input: ChangeInput) {
+  const [original] = await db.select().from(appointmentWindows).where(eq(appointmentWindows.id, booking.windowId));
+  if (original.startsAt <= new Date()) throw new PortalError("This appointment has already started.");
+  if (input.windowId) {
+    const [target] = await db.select().from(appointmentWindows).where(and(
+      eq(appointmentWindows.id, input.windowId),
+      eq(appointmentWindows.serviceId, original.serviceId), ne(appointmentWindows.id, original.id),
+      eq(appointmentWindows.active, true), gt(appointmentWindows.startsAt, new Date()),
+    ));
+    if (!target || !windowMatchesZip(target.zip, booking.serviceZip ?? original.zip)) {
+      throw new PortalError("Choose a different window for the same service.");
+    }
+  }
+  const [created] = await db.insert(changes).values({ bookingId: booking.id, windowId: input.windowId || null, reason: input.reason })
+    .onConflictDoNothing().returning();
+  if (!created) throw new PortalError("This booking already has a pending request.");
+}
+
+export async function requestBookingLinkChange(token: string, raw: ChangeInput) {
+  const input = z.object({ windowId: uuid.or(z.literal("")), reason: z.string().trim().min(1).max(500) }).safeParse(raw);
+  if (!input.success) throw new PortalError("Check the submitted fields and try again.", 400);
+  await getDb().transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('tidy-operations', 0))`);
+    const [booking] = await tx.select().from(bookings).where(eq(bookings.managementDigest, managementDigest(token))).for("update");
+    if (!booking) throw new PortalError("This link is invalid or has expired.", 404);
+    const [window] = await tx.select().from(appointmentWindows).where(eq(appointmentWindows.id, booking.windowId));
+    if (!managementLinkActive(window.endsAt)) throw new PortalError("This link is invalid or has expired.", 404);
+    if (booking.status !== "confirmed") throw new PortalError("This booking is unavailable for changes.");
+    await submitBookingChange(tx, booking, input.data);
+  });
 }
 
 export async function applyOperation(user: User, raw: unknown) {
@@ -110,8 +154,11 @@ export async function applyOperation(user: User, raw: unknown) {
     throw new PortalError("Choose a future start time and a later end time.", 400);
   }
 
+  if ("smsConsent" in input && input.smsConsent && !input.phone) throw new PortalError("Enter a phone number before enabling SMS.", 422);
+  let assignmentToNotify: string | undefined;
+  let customerToNotify: string | undefined;
   const passwordHash = input.action === "employee-password" ? await hashPassword(input.password) : null;
-  return getDb().transaction(async (tx) => {
+  await getDb().transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('tidy-operations', 0))`);
     const [actor] = await tx.select({ role: users.role }).from(users).where(and(eq(users.id, user.id), eq(users.active, true))).for("share");
     if (!actor || actor.role !== user.role) throw new PortalError("Sign in again to continue.", 403);
@@ -181,9 +228,19 @@ export async function applyOperation(user: User, raw: unknown) {
         const [existing] = await db.select().from(users).where(eq(users.email, input.email));
         if (existing?.role === "employee") break;
         if (existing) throw new PortalError("This email already belongs to another account role.");
-        if (!(await db.insert(users).values({ email: input.email, role: "employee" }).onConflictDoNothing().returning()).length) {
+        if (!(await db.insert(users).values({ email: input.email, role: "employee", contractorDisplayName: input.displayName || null, contractorPhone: input.phone || null, contractorSmsConsent: input.smsConsent }).onConflictDoNothing().returning()).length) {
           throw new PortalError("This email was just registered.");
         }
+        break;
+      }
+      case "employee-contact":
+      case "my-notifications": {
+        const id = input.action === "employee-contact" ? input.employeeId : user.id;
+        const [employee] = await db.update(users).set({
+          ...(input.displayName !== undefined ? { contractorDisplayName: input.displayName || null } : {}),
+          contractorPhone: input.phone || null, contractorSmsConsent: input.smsConsent,
+        }).where(and(eq(users.id, id), eq(users.role, "employee"))).returning({ id: users.id });
+        if (!employee) throw new PortalError("Contractor was not found.", 404);
         break;
       }
       case "add-contractor-zips":
@@ -213,6 +270,7 @@ export async function applyOperation(user: User, raw: unknown) {
         )).returning({ id: users.id, email: users.email });
         if (!employee) throw new PortalError("Contractor was not found.", 404);
         await db.delete(sessions).where(eq(sessions.userId, employee.id));
+        await db.delete(employeePushSubscriptions).where(eq(employeePushSubscriptions.employeeId, employee.id));
         await db.delete(loginLinks).where(eq(loginLinks.email, "staff-password:" + employee.email));
         break;
       }
@@ -229,7 +287,10 @@ export async function applyOperation(user: User, raw: unknown) {
           eq(users.id, input.employeeId), eq(users.role, "employee"),
         )).returning({ id: users.id });
         if (!employee) throw new PortalError("Contractor was not found.", 404);
-        if (!input.active) await db.delete(sessions).where(eq(sessions.userId, employee.id));
+        if (!input.active) {
+          await db.delete(sessions).where(eq(sessions.userId, employee.id));
+          await db.delete(employeePushSubscriptions).where(eq(employeePushSubscriptions.employeeId, employee.id));
+        }
         break;
       }
       case "add-availability":
@@ -282,11 +343,14 @@ export async function applyOperation(user: User, raw: unknown) {
           const [available] = (await db.execute<{ id: string }>(sql`${staffForWindow(window, zip, booking.id, input.employeeId)} limit 1`)).rows;
           if (!available) throw new PortalError("Choose a contractor who covers the customer’s ZIP and is free for the full appointment.");
         }
-        await db.update(bookings).set({ employeeId: input.employeeId || null }).where(eq(bookings.id, booking.id));
+        if ((input.employeeId || null) === booking.employeeId) break;
+        const [updated] = await db.update(bookings).set({
+          employeeId: input.employeeId || null, assignmentVersion: booking.assignmentVersion + 1,
+        }).where(eq(bookings.id, booking.id)).returning();
+        if (await queueContractorAssignment(tx, updated)) assignmentToNotify = updated.id;
         break;
       }
       case "progress": {
-        const step = jobSteps[input.step - 1];
         const pickedUp = input.step === pickupPhotoStep;
         const completed = input.step === jobSteps.length;
         const photo = pickedUp && input.photo && /^[A-Za-z0-9+/]+={0,2}$/.test(input.photo) ? Buffer.from(input.photo, "base64") : null;
@@ -306,7 +370,8 @@ export async function applyOperation(user: User, raw: unknown) {
         )).returning();
         if (!updated) throw new PortalError("This job is unavailable or has already changed.");
         if (photo) await db.insert(pickupPhotos).values({ bookingId: updated.id, jpeg: photo });
-        await queueNotification(tx, updated, "job-step/" + input.step, step.message, undefined, true);
+        await queueCustomerProgress(tx, updated, input.step);
+        if ([1, 3, 6, 7].includes(input.step)) customerToNotify = updated.id;
         if (completed && updated.repeatMonths) {
           const [window] = await db.select().from(appointmentWindows).where(eq(appointmentWindows.id, updated.windowId));
           const next = nextCleaning(window.startsAt, updated.repeatMonths, process.env.BOOKING_TIME_ZONE || "UTC");
@@ -318,12 +383,37 @@ export async function applyOperation(user: User, raw: unknown) {
         break;
       }
       case "cash-received": {
-        const [updated] = await db.update(bookings).set({ paymentStatus: "paid", paidAt: new Date() }).where(and(
-          eq(bookings.id, input.bookingId), eq(bookings.paymentMethod, "cash"), eq(bookings.paymentStatus, "due"),
-          ne(bookings.status, "cancelled"),
-        )).returning();
-        if (!updated) throw new PortalError("This booking has no outstanding cash payment.");
-        await queueNotification(tx, updated, "cash_received", "We recorded your cash payment.");
+        const [booking] = await db.select().from(bookings).where(and(
+          eq(bookings.id, input.bookingId), eq(bookings.paymentMethod, "cash"), eq(bookings.paymentStatus, "due"), ne(bookings.status, "cancelled"),
+        )).for("update");
+        if (!booking) throw new PortalError("This booking has no outstanding offline payment.");
+        const draft = booking.adminCreated && booking.status === "awaiting_payment";
+        if (draft) {
+          const [window] = await db.select().from(appointmentWindows).where(eq(appointmentWindows.id, booking.windowId));
+          if (window.startsAt <= new Date()) throw new PortalError("The appointment has already started. Cancel the draft and create a new booking.");
+        }
+        const [updated] = await db.update(bookings).set({ paymentStatus: "paid", paidAt: new Date(), ...(draft ? { status: "confirmed" as const } : {}) })
+          .where(eq(bookings.id, booking.id)).returning();
+        if (draft) {
+          await queueCustomerConfirmation(tx, updated);
+          if (await queueContractorAssignment(tx, updated)) assignmentToNotify = updated.id;
+        } else await queueNotification(tx, updated, "cash_received", "We recorded your cash payment.");
+        customerToNotify = updated.id;
+        break;
+      }
+      case "cancel-draft": {
+        const [booking] = await db.select().from(bookings).where(and(eq(bookings.id, input.bookingId), eq(bookings.adminCreated, true), eq(bookings.status, "awaiting_payment"))).for("update");
+        if (!booking) throw new PortalError("This draft is no longer awaiting payment.");
+        try { await cancelAdminDraftPayment(tx, booking); } catch (error) {
+          throw new PortalError(error instanceof DraftPaymentError ? error.message : "Unable to safely cancel the Stripe payment. The reservation remains held.");
+        }
+        await db.update(bookings).set({ status: "cancelled", employeeId: null, paymentStatus: "expired" }).where(eq(bookings.id, booking.id));
+        break;
+      }
+      case "management-link": {
+        const [booking] = await db.select().from(bookings).where(eq(bookings.id, input.bookingId)).for("update");
+        if (!booking) throw new PortalError("Booking not found.", 404);
+        await ensureBookingLink(tx, booking);
         break;
       }
       case "cancel": {
@@ -333,6 +423,7 @@ export async function applyOperation(user: User, raw: unknown) {
         if (!booking) throw new PortalError("Only confirmed bookings can be cancelled.");
         await db.update(changes).set({ status: "declined" }).where(and(eq(changes.bookingId, booking.id), eq(changes.status, "pending")));
         await queueNotification(tx, booking, "cancelled", "Tidy Rides cancelled your appointment. " + input.reason);
+        customerToNotify = booking.id;
         break;
       }
       case "refund": {
@@ -357,21 +448,7 @@ export async function applyOperation(user: User, raw: unknown) {
           eq(bookings.id, input.bookingId), ownedBy(user), eq(bookings.status, "confirmed"),
         )).for("update");
         if (!booking) throw new PortalError("This booking is unavailable for changes.");
-        const [original] = await db.select().from(appointmentWindows).where(eq(appointmentWindows.id, booking.windowId));
-        if (original.startsAt <= new Date()) throw new PortalError("This appointment has already started.");
-        if (input.windowId) {
-          const [target] = await db.select().from(appointmentWindows).where(and(
-            eq(appointmentWindows.id, input.windowId),
-            eq(appointmentWindows.serviceId, original.serviceId), ne(appointmentWindows.id, original.id),
-            eq(appointmentWindows.active, true), gt(appointmentWindows.startsAt, new Date()),
-          ));
-          if (!target || !windowMatchesZip(target.zip, booking.serviceZip ?? original.zip)) {
-            throw new PortalError("Choose a different window for the same service.");
-          }
-        }
-        const [created] = await db.insert(changes).values({ bookingId: booking.id, windowId: input.windowId || null, reason: input.reason })
-          .onConflictDoNothing().returning();
-        if (!created) throw new PortalError("This booking already has a pending request.");
+        await submitBookingChange(db, booking, input);
         break;
       }
       case "decision": {
@@ -399,15 +476,22 @@ export async function applyOperation(user: User, raw: unknown) {
                 .where(and(eq(bookings.windowId, target.id), ne(bookings.status, "cancelled")));
               if (occupied >= target.capacity) throw new PortalError("The requested window is full.");
             }
-            await db.update(bookings).set({ windowId: target.id, employeeId }).where(eq(bookings.id, booking.id));
+            const [updated] = await db.update(bookings).set({
+              windowId: target.id, employeeId, scheduleVersion: booking.scheduleVersion + 1, assignmentVersion: booking.assignmentVersion + 1,
+            }).where(eq(bookings.id, booking.id)).returning();
+            await queueCustomerReminders(tx, updated);
+            if (await queueContractorAssignment(tx, updated)) assignmentToNotify = updated.id;
           } else {
             await db.update(bookings).set({ status: "cancelled", employeeId: null }).where(eq(bookings.id, booking.id));
           }
         }
         await db.update(changes).set({ status: input.decision }).where(eq(changes.id, input.id));
         await queueNotification(tx, booking, "change/" + change.id, "Your " + (change.windowId ? "rescheduling" : "cancellation") + " request was " + input.decision + ".");
+        customerToNotify = booking.id;
         break;
       }
     }
   });
+  const bookingToNotify = assignmentToNotify ?? customerToNotify;
+  if (bookingToNotify) dispatchBookingNotifications(bookingToNotify, Boolean(assignmentToNotify));
 }
