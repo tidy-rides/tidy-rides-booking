@@ -19,3 +19,5 @@ Validate the ZIP and selected window before confirmation. Recalculate price on t
 Bookings work standalone and on approved embed origins. Concurrent requests respect capacity. An employee cannot access another employee's jobs and a customer cannot access another customer's bookings. Card payments and notifications are verified with provider test credentials before enabling live traffic.
 
 Employee portal: responsive left navigation drawer and profile screen with contact settings, password management and sign-out. Admins manage the same contact details, login email, and password resets while preserving contractor job and scheduling history.
+
+Contractor availability: employees and admins can set usual weekly hours, including overnight shifts, add date-specific days off/vacations and substitute hours, and retain existing one-off shifts for extra availability. Both calendars reflect effective coverage; changes must not leave an assigned active booking or unpaid draft uncovered.

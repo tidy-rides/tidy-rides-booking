@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { check, customType, index, integer, pgEnum, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { check, customType, date, index, integer, pgEnum, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { appointmentWindows, bookings, users } from "./schema";
 
 const bytea = customType<{ data: Buffer }>({ dataType: () => "bytea" });
@@ -31,6 +31,34 @@ export const shifts = pgTable("shifts", {
   endsAt: timestamp("ends_at", { withTimezone: true }).notNull(),
 }, (t) => [index("shifts_employee").on(t.employeeId, t.startsAt),
   check("shift_chronological", sql`${t.endsAt} > ${t.startsAt}`)]);
+
+// ISO weekday (Monday=1), local wall-clock minutes. End minutes may extend into the following day.
+export const weeklyAvailability = pgTable("weekly_availability", {
+  employeeId: uuid("employee_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  weekday: integer().notNull(),
+  startMinute: integer("start_minute").notNull(),
+  endMinute: integer("end_minute").notNull(),
+}, (t) => [
+  primaryKey({ columns: [t.employeeId, t.weekday] }),
+  check("weekly_availability_weekday", sql`${t.weekday} between 1 and 7`),
+  check("weekly_availability_minutes", sql`${t.startMinute} between 0 and 1439 and ${t.endMinute} > ${t.startMinute} and ${t.endMinute} <= ${t.startMinute} + 1440`),
+]);
+
+export const availabilityExceptions = pgTable("availability_exceptions", {
+  id: uuid().defaultRandom().primaryKey(),
+  employeeId: uuid("employee_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  kind: text().$type<"unavailable" | "modified">().notNull(),
+  startsOn: date("starts_on").notNull(),
+  endsOn: date("ends_on").notNull(),
+  startMinute: integer("start_minute"),
+  endMinute: integer("end_minute"),
+}, (t) => [
+  index("availability_exceptions_employee_dates").on(t.employeeId, t.startsOn, t.endsOn),
+  check("availability_exception_dates", sql`${t.endsOn} >= ${t.startsOn}`),
+  check("availability_exception_kind", sql`(${t.kind} = 'unavailable' and ${t.startMinute} is null and ${t.endMinute} is null)
+    or (${t.kind} = 'modified' and ${t.startsOn} = ${t.endsOn} and ${t.startMinute} is not null and ${t.endMinute} is not null
+      and ${t.startMinute} between 0 and 1439 and ${t.endMinute} > ${t.startMinute} and ${t.endMinute} <= ${t.startMinute} + 1440)`),
+]);
 
 export const changeStatus = pgEnum("change_status", ["pending", "approved", "declined"]);
 export const changes = pgTable("booking_changes", {

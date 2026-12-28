@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { bookingConfig } from "@/lib/booking/config";
 import { staffCapacityEnabled } from "@/lib/booking/staffing";
 import { and, asc, eq, inArray, or } from "drizzle-orm";
@@ -212,6 +213,8 @@ async function Contractors() {
               <summary className="cursor-pointer break-all text-sm font-medium">
                 {employee.email} · {employee.active ? "Active" : "Inactive"} · Priority {employee.priority ?? "unset"} · {employee.share === null ? "Share unset" : employee.share / 100 + "% share"}
               </summary>
+              {employee.active && <Link className="mt-3 inline-block text-sm font-semibold text-forest underline underline-offset-4"
+                href={"/admin?module=schedule&contractor=" + employee.id + "#recurring-availability"}>Manage weekly schedule and exceptions</Link>}
               <OperationForm operation="employee-contact" label="Save contractor profile" className="mt-3">
                 <Input name="displayName" label="Customer-facing name" defaultValue={employee.displayName ?? ""} maxLength={100} />
                 <input type="hidden" name="employeeId" value={employee.id} />

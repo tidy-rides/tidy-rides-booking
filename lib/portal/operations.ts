@@ -1,5 +1,6 @@
-import { and, asc, count, desc, eq, gt, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, gte, inArray, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
+import { Temporal } from "@js-temporal/polyfill";
 import { hashPassword, verifyEmployeeCurrentPassword } from "@/lib/auth/admin-password";
 import { loginLinks, sessions } from "@/lib/auth/schema";
 import { pickupAndDeliveryService } from "@/lib/booking/fulfillment";
@@ -7,11 +8,12 @@ import { getDb } from "@/lib/db";
 import { appointmentWindows, bookings, catalog, catalogItemExtras, serviceAreas, users } from "@/lib/db/schema";
 import { maxTip } from "@/lib/booking/price";
 import { jobSteps, pickupPhotoMaxBytes, pickupPhotoStep } from "@/lib/booking/progress";
-import { changes, contractorZips, pickupPhotos, shifts, employeePushSubscriptions } from "@/lib/db/operations";
+import { changes, contractorZips, pickupPhotos, shifts, employeePushSubscriptions, weeklyAvailability, availabilityExceptions } from "@/lib/db/operations";
 import { dispatchBookingNotifications, queueContractorAssignment, queueNotification, queueCustomerProgress, queueCustomerReminders, queueCustomerConfirmation } from "@/lib/integrations/notifications";
 import { cancelAdminDraftPayment, DraftPaymentError, stripeClient } from "@/lib/integrations/payments";
 import { allUsZipsEnabled, customerZip, nationwideWindowZip, windowMatchesZip } from "@/lib/booking/coverage";
 import { staffCapacityEnabled, staffForWindow } from "@/lib/booking/staffing";
+import { availabilityCovers } from "@/lib/booking/availability";
 import { nextCleaning } from "@/lib/booking/recurrence";
 import { appOrigin } from "@/lib/integrations/providers";
 import { ensureBookingLink } from "@/lib/booking/booking-links";
@@ -56,6 +58,12 @@ const contractorPhone = z.string().trim().max(32).transform(normalizePhoneNumber
   .refine((value) => value === "" || isSmsPhoneNumber(value), "Enter a valid phone number.");
 const contact = { displayName: z.string().trim().max(100).refine((value) => !value || /^[\p{L}\p{M}][\p{L}\p{M} .’'\-]*$/u.test(value)).optional(), phone: contractorPhone.default(""), smsConsent: z.boolean().default(false) };
 const range = { startsAt: date, endsAt: date };
+const minute = z.number().int().min(0).max(1439);
+const endMinute = z.number().int().min(1).max(2879);
+const weeklyRule = z.object({ weekday: z.number().int().min(1).max(7), startMinute: minute, endMinute })
+  .refine((rule) => rule.endMinute > rule.startMinute && rule.endMinute <= rule.startMinute + 1440);
+const scheduleOwner = { employeeId: uuid.optional() };
+const calendarDate = z.iso.date().refine((value) => value >= "2000-01-01" && value <= "2099-12-31");
 const schemas = z.discriminatedUnion("action", [
   z.object({ action: z.literal("catalog"), id: uuid.or(z.literal("")).optional(),
     kind: z.enum(["service", "frequency", "item", "extra"]), name: z.string().trim().min(1).max(120),
@@ -73,6 +81,12 @@ const schemas = z.discriminatedUnion("action", [
     .transform((value) => [...new Set(value.split(/[\s,]+/).filter(Boolean))]).pipe(z.array(zip).min(1).max(250)) }),
   z.object({ action: z.literal("remove-contractor-zip"), zip }),
   z.object({ action: z.literal("employee-settings"), employeeId: uuid, priority: optionalPriority, share: optionalShare }),
+  z.object({ action: z.literal("weekly-availability"), ...scheduleOwner, rules: z.array(weeklyRule).max(7)
+    .refine((rules) => new Set(rules.map((rule) => rule.weekday)).size === rules.length) }),
+  z.object({ action: z.literal("availability-exception"), ...scheduleOwner, id: uuid.optional(),
+    kind: z.enum(["unavailable", "modified"]), startsOn: calendarDate, endsOn: calendarDate,
+    startMinute: minute.nullable().default(null), endMinute: endMinute.nullable().default(null) }),
+  z.object({ action: z.literal("remove-availability-exception"), ...scheduleOwner, id: uuid }),
   z.object({ action: z.literal("update-shift"), id: uuid, ...range }),
   z.object({ action: z.literal("add-availability"), ...range }),
   z.object({ action: z.literal("withdraw-shift"), id: uuid }),
@@ -97,6 +111,8 @@ const adminActions = new Set(["catalog", "item-extras", "window", "window-settin
 
 const employeeActions = new Set(["my-notifications", "my-password", "update-shift", "add-availability", "withdraw-shift", "progress", "add-contractor-zips", "remove-contractor-zip"]);
 
+const scheduleActions = new Set(["weekly-availability", "availability-exception", "remove-availability-exception"]);
+
 function ownedBy(user: User) {
   return or(eq(bookings.customerId, user.id), user.emailVerifiedAt
     ? and(isNull(bookings.customerId), eq(bookings.email, user.email)) : undefined);
@@ -111,6 +127,16 @@ export function portalBookings(user: User, limit = 50, offset = 0) {
 }
 
 type Transaction = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
+async function protectAssignedJobs(db: Transaction, employeeId: string) {
+  const [job] = await db.select({ id: bookings.id }).from(bookings)
+    .innerJoin(appointmentWindows, eq(appointmentWindows.id, bookings.windowId)).where(and(
+      eq(bookings.employeeId, employeeId), inArray(bookings.status, ["awaiting_payment", "confirmed", "in_progress"]),
+      gt(appointmentWindows.endsAt, new Date()),
+      sql`not ${availabilityCovers(bookings.employeeId, appointmentWindows.startsAt, appointmentWindows.endsAt)}`,
+    )).limit(1);
+  if (job) throw new PortalError("This change would leave an assigned booking uncovered. Ask an admin to reassign it first.");
+}
+
 type ChangeInput = { windowId: string; reason: string };
 async function submitBookingChange(db: Transaction, booking: typeof bookings.$inferSelect, input: ChangeInput) {
   const [original] = await db.select().from(appointmentWindows).where(eq(appointmentWindows.id, booking.windowId));
@@ -151,6 +177,10 @@ export async function applyOperation(user: User, raw: unknown) {
   if (adminActions.has(input.action) && user.role !== "admin" ||
       employeeActions.has(input.action) && user.role !== "employee" ||
       input.action === "change" && user.role !== "customer") throw new PortalError("Access denied.", 403);
+  if (scheduleActions.has(input.action) && (user.role === "customer" ||
+      user.role === "employee" && "employeeId" in input && input.employeeId && input.employeeId !== user.id)) {
+    throw new PortalError("Access denied.", 403);
+  }
   if ("startsAt" in input && (input.startsAt >= input.endsAt || input.startsAt <= new Date())) {
     throw new PortalError("Choose a future start time and a later end time.", 400);
   }
@@ -318,6 +348,46 @@ export async function applyOperation(user: User, raw: unknown) {
         }
         break;
       }
+      case "weekly-availability":
+      case "availability-exception":
+      case "remove-availability-exception": {
+        const employeeId = user.role === "employee" ? user.id : input.employeeId;
+        if (!employeeId) throw new PortalError("Choose a contractor.", 400);
+        const [employee] = await db.select({ id: users.id }).from(users).where(and(
+          eq(users.id, employeeId), eq(users.role, "employee"), eq(users.active, true),
+        ));
+        if (!employee) throw new PortalError("Choose an active contractor.", 404);
+        const today = Temporal.Now.plainDateISO(process.env.BOOKING_TIME_ZONE || "UTC").toString();
+        if (input.action === "weekly-availability") {
+          await db.delete(weeklyAvailability).where(eq(weeklyAvailability.employeeId, employeeId));
+          if (input.rules.length) await db.insert(weeklyAvailability).values(input.rules.map((rule) => ({ ...rule, employeeId })));
+        } else if (input.action === "availability-exception") {
+          if (input.startsOn < today || input.endsOn < input.startsOn ||
+              (input.kind === "modified" && (input.startsOn !== input.endsOn || input.startMinute === null ||
+                input.endMinute === null || input.endMinute <= input.startMinute || input.endMinute > input.startMinute + 1440)) ||
+              (input.kind === "unavailable" && (input.startMinute !== null || input.endMinute !== null))) {
+            throw new PortalError("Choose valid dates and hours for your exception.", 422);
+          }
+          const [overlap] = await db.select({ id: availabilityExceptions.id }).from(availabilityExceptions).where(and(
+            eq(availabilityExceptions.employeeId, employeeId), lte(availabilityExceptions.startsOn, input.endsOn),
+            gte(availabilityExceptions.endsOn, input.startsOn), input.id ? ne(availabilityExceptions.id, input.id) : undefined,
+          )).limit(1);
+          if (overlap) throw new PortalError("An exception already covers these dates. Edit or remove it first.");
+          const values = { employeeId, kind: input.kind, startsOn: input.startsOn, endsOn: input.endsOn, startMinute: input.startMinute, endMinute: input.endMinute };
+          if (input.id) {
+            const [updated] = await db.update(availabilityExceptions).set(values).where(and(
+              eq(availabilityExceptions.id, input.id), eq(availabilityExceptions.employeeId, employeeId), gte(availabilityExceptions.endsOn, today),
+            )).returning({ id: availabilityExceptions.id });
+            if (!updated) throw new PortalError("Exception was not found.", 404);
+          } else await db.insert(availabilityExceptions).values(values);
+        } else {
+          const [removed] = await db.delete(availabilityExceptions).where(and(eq(availabilityExceptions.id, input.id),
+            eq(availabilityExceptions.employeeId, employeeId), gte(availabilityExceptions.endsOn, today))).returning({ id: availabilityExceptions.id });
+          if (!removed) throw new PortalError("Exception was not found.", 404);
+        }
+        await protectAssignedJobs(db, employeeId);
+        break;
+      }
       case "add-availability":
       case "shift": {
         const employeeId = input.action === "shift" ? input.employeeId : user.id;
@@ -345,16 +415,9 @@ export async function applyOperation(user: User, raw: unknown) {
           )).limit(1);
           if (overlap) throw new PortalError("You already have a shift at that time.");
         }
-        const [job] = await db.select({ id: bookings.id }).from(bookings)
-          .innerJoin(appointmentWindows, eq(appointmentWindows.id, bookings.windowId)).where(and(
-            eq(bookings.employeeId, shift.employeeId), ne(bookings.status, "cancelled"),
-            lt(appointmentWindows.startsAt, shift.endsAt), gt(appointmentWindows.endsAt, shift.startsAt),
-            replacement ? or(lt(appointmentWindows.startsAt, replacement.startsAt),
-              gt(appointmentWindows.endsAt, replacement.endsAt)) : undefined,
-          )).limit(1);
-        if (job) throw new PortalError("This change would leave an assigned job uncovered. Ask an admin to reassign it first.");
         if (replacement) await db.update(shifts).set(replacement).where(eq(shifts.id, shift.id));
         else await db.delete(shifts).where(eq(shifts.id, shift.id));
+        await protectAssignedJobs(db, shift.employeeId);
         break;
       }
       case "assign": {

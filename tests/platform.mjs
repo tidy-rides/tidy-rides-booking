@@ -3,6 +3,7 @@ import { createHash, createHmac, createECDH, randomBytes, randomUUID } from "nod
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createServer } from "node:http";
+import { Temporal } from "@js-temporal/polyfill";
 import { PGlite } from "@electric-sql/pglite";
 import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -420,6 +421,70 @@ try {
   await database.query("delete from appointment_windows where id=$1", [targetWindow]);
   console.log("Passed contractor contact, push access control, encrypted delivery, all assignment channels and duplicate prevention.");
 
+  // Recurring scheduling and date-specific exceptions use the real assignment and calendar queries.
+  const recurringId = randomUUID(), recurringEmail = "recurring@example.test", recurringWindow = randomUUID();
+  const zone = "America/Los_Angeles";
+  const nowDate = Temporal.Now.plainDateISO(zone);
+  // Saturday overnight crossing the next US spring daylight-saving transition.
+  const springSaturday = (year) => {
+    const march = Temporal.PlainDate.from({ year, month: 3, day: 1 });
+    return march.add({ days: (7 - march.dayOfWeek) % 7 + 6 });
+  };
+  const currentSpring = springSaturday(nowDate.year);
+  const scheduleDay = Temporal.PlainDate.compare(currentSpring, nowDate.add({ days: 7 })) > 0 ? currentSpring : springSaturday(nowDate.year + 1);
+  const followingDay = scheduleDay.add({ days: 1 });
+  const instant = (date, time) => date.toPlainDateTime(time).toZonedDateTime(zone).toInstant().toString();
+  const pickup = instant(scheduleDay, "17:30"), dropoff = instant(followingDay, "09:30");
+  await database.query("insert into users (id,email,role) values ($1,$2,'employee')", [recurringId, recurringEmail]);
+  await database.query("insert into contractor_zips (employee_id,zip) values ($1,'92626')", [recurringId]);
+  await database.query("insert into appointment_windows (id,zip,service_id,starts_at,ends_at,capacity) values ($1,'92626',$2,$3,$4,1)",
+    [recurringWindow, seedService.id, pickup, dropoff]);
+  const recurringCookie = await auth(recurringId), otherEmployeeCookie = await auth(employee);
+  const schedule = { action: "weekly-availability", rules: [{ weekday: scheduleDay.dayOfWeek, startMinute: 1020, endMinute: 2040 }] };
+  await details(await post("/api/portal", { ...schedule, employeeId: recurringId }, otherEmployeeCookie), 403);
+  await details(await post("/api/portal", { ...schedule, rules: [{ weekday: 8, startMinute: 1020, endMinute: 2040 }] }, recurringCookie), 400);
+  await details(await post("/api/portal", schedule, recurringCookie), 200);
+  const recurringBooking = await details(await book({ ...pricingBooking(1, 9000), windowId: recurringWindow, paymentMethod: "cash", checkoutMode: undefined }), 201);
+  const assignRecurring = { action: "assign", bookingId: recurringBooking.id, employeeId: recurringId };
+  const vacation = { action: "availability-exception", kind: "unavailable", startsOn: followingDay.toString(), endsOn: followingDay.add({ days: 2 }).toString() };
+  await details(await post("/api/portal", vacation, recurringCookie), 200);
+  await details(await post("/api/portal", vacation, recurringCookie), 409);
+  await details(await post("/api/portal", assignRecurring, adminCookie), 409);
+  const { rows: [vacationRow] } = await database.query("select id from availability_exceptions where employee_id=$1", [recurringId]);
+  const removeVacation = { action: "remove-availability-exception", id: vacationRow.id };
+  await details(await post("/api/portal", removeVacation, otherEmployeeCookie), 404);
+  await details(await post("/api/portal", { ...removeVacation, employeeId: recurringId }, adminCookie), 200);
+  const modified = { action: "availability-exception", kind: "modified", startsOn: scheduleDay.toString(), endsOn: scheduleDay.toString(), startMinute: 1080, endMinute: 2040 };
+  await details(await post("/api/portal", modified, recurringCookie), 200);
+  await details(await post("/api/portal", assignRecurring, adminCookie), 409);
+  const { rows: [modifiedRow] } = await database.query("select id from availability_exceptions where employee_id=$1", [recurringId]);
+  await details(await post("/api/portal", { ...modified, id: modifiedRow.id, startMinute: 960, employeeId: recurringId }, adminCookie), 200);
+  await details(await post("/api/portal", assignRecurring, adminCookie), 200);
+  await details(await post("/api/portal", vacation, recurringCookie), 409);
+  await details(await post("/api/portal", { ...modified, id: modifiedRow.id }, recurringCookie), 409);
+  await details(await post("/api/portal", { action: "remove-availability-exception", id: modifiedRow.id }, recurringCookie), 200);
+  await details(await post("/api/portal", { ...schedule, rules: [] }, recurringCookie), 409);
+  // Protected pending reservations must retain coverage, too.
+  await database.query("update bookings set status='awaiting_payment' where id=$1", [recurringBooking.id]);
+  await details(await post("/api/portal", vacation, recurringCookie), 409);
+  const calendarMonth = scheduleDay.toString().slice(0, 7);
+  const recurringEmployeePage = await fetch(base + "/employee?month=" + calendarMonth, { headers: { cookie: recurringCookie } });
+  assert.equal(recurringEmployeePage.status, 200);
+  const recurringHtml = await recurringEmployeePage.text();
+  assert.match(recurringHtml, /Weekly availability/);
+  assert.match(recurringHtml, /Availability exceptions/);
+  const recurringAdminPage = await fetch(base + "/admin?module=schedule&contractor=" + recurringId + "&month=" + calendarMonth, { headers: { cookie: adminCookie } });
+  assert.equal(recurringAdminPage.status, 200);
+  assert.match(await recurringAdminPage.text(), /recurring@example.test · Weekly/);
+  const filteredWindows = await fetch(base + "/admin?module=windows&contractor=" + recurringId + "&month=" + calendarMonth, { headers: { cookie: adminCookie } });
+  assert.equal(filteredWindows.status, 200);
+  assert.match(await filteredWindows.text(), new RegExp(recurringWindow));
+  await database.query("delete from notifications where booking_id=$1", [recurringBooking.id]);
+  await database.query("delete from bookings where id=$1", [recurringBooking.id]);
+  await database.query("delete from appointment_windows where id=$1", [recurringWindow]);
+  await database.query("delete from users where id=$1", [recurringId]);
+  console.log("Passed recurring overnight schedules, exceptions, full booking coverage, ownership, pending holds and calendar filtering.");
+
   // Admin-created drafts must reserve capacity without charging or notifying.
   const manualWindow = randomUUID();
   await database.query("insert into appointment_windows (id,zip,service_id,starts_at,ends_at,capacity) values ($1,'92626',$2,$3,$4,1)", [manualWindow, seedService.id, day(22), day(23)]);
@@ -756,6 +821,26 @@ try {
   const pwaPage = await staff.context.newPage();
   await pwaPage.setViewportSize({ width: 390, height: 844 });
   await pwaPage.goto(base + "/employee");
+  await pwaPage.getByText("Edit weekly schedule · 0 days", { exact: true }).click();
+  await pwaPage.getByRole("checkbox", { name: "Monday available" }).check();
+  await pwaPage.getByRole("checkbox", { name: "Tuesday available" }).check();
+  await pwaPage.getByLabel("Monday start time").fill("18:00");
+  await pwaPage.getByRole("button", { name: "Copy first available day’s hours to enabled days" }).click();
+  assert.equal(await pwaPage.getByLabel("Tuesday start time").inputValue(), "18:00");
+  await pwaPage.getByRole("button", { name: "Save weekly schedule" }).click();
+  await pwaPage.getByText("Edit weekly schedule · 2 days", { exact: true }).waitFor();
+  await pwaPage.getByRole("checkbox", { name: "Monday available" }).uncheck();
+  await pwaPage.getByRole("checkbox", { name: "Tuesday available" }).uncheck();
+  await pwaPage.getByRole("button", { name: "Save weekly schedule" }).click();
+  await pwaPage.getByText("Edit weekly schedule · 0 days", { exact: true }).waitFor();
+  await pwaPage.getByText("Add an exception", { exact: true }).click();
+  await pwaPage.getByLabel("First day off").fill(scheduleDay.toString());
+  await pwaPage.getByLabel("Last day off (inclusive)").fill(followingDay.toString());
+  await pwaPage.getByRole("button", { name: "Add exception", exact: true }).click();
+  const vacationSummary = pwaPage.getByText("Day off / vacation · " + scheduleDay.toString() + " – " + followingDay.toString(), { exact: true });
+  await vacationSummary.click();
+  await pwaPage.getByRole("button", { name: "Remove exception", exact: true }).click();
+  await vacationSummary.waitFor({ state: "hidden" });
   const menuButton = pwaPage.getByRole("button", { name: "Open employee menu" });
   await menuButton.click();
   const drawer = pwaPage.getByRole("dialog");
@@ -959,6 +1044,21 @@ try {
   await operator.page.getByLabel("Filter by contractor").selectOption(calendarContractor);
   await operator.page.getByRole("button", { name: "Apply filters" }).click();
   await operator.page.locator("table summary").filter({ hasText: calendarEmail }).first().waitFor();
+  await operator.page.getByText("Edit weekly schedule · 0 days", { exact: true }).click();
+  await operator.page.getByRole("checkbox", { name: "Friday available" }).check();
+  await operator.page.getByRole("button", { name: "Save weekly schedule" }).click();
+  await operator.page.getByText("Edit weekly schedule · 1 day", { exact: true }).waitFor();
+  await operator.page.getByRole("checkbox", { name: "Friday available" }).uncheck();
+  await operator.page.getByRole("button", { name: "Save weekly schedule" }).click();
+  await operator.page.getByText("Edit weekly schedule · 0 days", { exact: true }).waitFor();
+  await operator.page.getByText("Add an exception", { exact: true }).click();
+  await operator.page.getByLabel("Exception type").selectOption("modified");
+  await operator.page.getByLabel("Date", { exact: true }).fill(scheduleDay.toString());
+  await operator.page.getByRole("button", { name: "Add exception", exact: true }).click();
+  const adminException = operator.page.getByText("Modified hours · " + scheduleDay.toString(), { exact: true });
+  await adminException.click();
+  await operator.page.getByRole("button", { name: "Remove exception", exact: true }).click();
+  await adminException.waitFor({ state: "hidden" });
   await operator.page.getByRole("link", { name: "Appointment windows" }).click();
   await operator.page.getByRole("heading", { name: "Appointment windows", exact: true }).waitFor();
   await operator.page.getByLabel("Month", { exact: true }).fill(fixtureMonth);
@@ -1219,6 +1319,29 @@ try {
     try { ready = (await fetch(base + "/book")).ok; } catch { await wait(200); }
   }
   assert.ok(ready, "Staffed Next.js did not start");
+  const recurringFuture = Temporal.Now.plainDateISO(zone).add({ days: 60 });
+  const recurringEnd = recurringFuture.add({ days: 1 });
+  const futureWindow = randomUUID();
+  await database.query("insert into appointment_windows (id,zip,service_id,starts_at,ends_at,capacity) values ($1,'00000',$2,$3,$4,1)",
+    [futureWindow, service, instant(recurringFuture, "17:30"), instant(recurringEnd, "09:30")]);
+  await operate(contractor, { action: "add-contractor-zips", zips: "00502" });
+  await operate(operator.context, { action: "weekly-availability", employeeId: employee,
+    rules: [{ weekday: recurringFuture.dayOfWeek, startMinute: 1020, endMinute: 2040 }] });
+  assert.ok((await lookup("00502")).windows.some(({ id }) => id === futureWindow));
+  await operate(contractor, { action: "availability-exception", kind: "unavailable", startsOn: recurringEnd.toString(), endsOn: recurringEnd.toString() });
+  assert.ok(!(await lookup("00502")).windows.some(({ id }) => id === futureWindow));
+  const recurringRequest = { ...card, requestId: randomUUID(), paymentMethod: "cash", zip: "00502", windowId: futureWindow };
+  await details(await book(recurringRequest), 409);
+  const { rows: [blockout] } = await database.query("select id from availability_exceptions where employee_id=$1 and starts_on=$2", [employee, recurringEnd.toString()]);
+  await operate(contractor, { action: "remove-availability-exception", id: blockout.id });
+  const autoRecurring = await details(await book({ ...recurringRequest, requestId: randomUUID() }), 201);
+  const { rows: [autoAssigned] } = await database.query("select employee_id from bookings where id=$1", [autoRecurring.id]);
+  assert.equal(autoAssigned.employee_id, employee);
+  await operate(contractor, { action: "weekly-availability", rules: [] }, 409);
+  await operate(operator.context, { action: "cancel", bookingId: autoRecurring.id, reason: "Fixture completed" });
+  await operate(contractor, { action: "weekly-availability", rules: [] });
+  console.log("Passed staffed public availability, overnight auto-assignment, blackout, and booked-slot protection.");
+
   const { rows: [sharedWindow] } = await database.query("select id from appointment_windows where zip='00000' and starts_at=$1",
     [priorityStart]);
   assert.deepEqual(await lookup("96813"), { covered: false, windows: [] });

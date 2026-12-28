@@ -33,6 +33,15 @@ export async function submitOperation(_: { message: string; ok?: boolean }, form
         input.tipPresets = input.tipPresetsMajor.trim() ? input.tipPresetsMajor.split(",").map((value) => parseMoney(value.trim())) : [];
       }
     }
+    if (input.action === "weekly-availability") {
+      try { input.rules = JSON.parse(String(input.rules)); }
+      catch { throw new PortalError("Invalid weekly schedule.", 400); }
+    }
+    if (input.action === "availability-exception") {
+      if (!input.id) delete input.id;
+      input.startMinute = input.startMinute === "" ? null : Number(input.startMinute);
+      input.endMinute = input.endMinute === "" ? null : Number(input.endMinute);
+    }
     await applyOperation(user, input);
     if (input.action === "my-password") await signOut();
     revalidatePath("/" + user.role);

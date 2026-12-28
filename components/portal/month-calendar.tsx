@@ -3,7 +3,7 @@ import { Temporal } from "@js-temporal/polyfill";
 import { bookingConfig } from "@/lib/booking/config";
 import { rangeLabel } from "./shared";
 
-export type CalendarEvent = { id: string; startsAt: Date; endsAt: Date; title: string; detail: ReactNode };
+export type CalendarEvent = { id: string; startsAt: Date; endsAt: Date; title: string; detail: ReactNode; unavailable?: boolean };
 
 export function calendarMonth(value?: string) {
   const zone = bookingConfig()?.timeZone ?? "UTC";
@@ -37,9 +37,9 @@ export function MonthCalendar({ calendar, events }: { calendar: ReturnType<typeo
                 <time dateTime={day.toString()} aria-current={day.equals(today) ? "date" : undefined}
                   className={"inline-flex size-7 items-center justify-center rounded-full text-xs font-semibold " +
                     (day.equals(today) ? "bg-ink text-white" : "text-muted")}>{day.day}</time>
-                <div className="mt-1 grid gap-1">{scheduled.map((event) => <details key={event.id} className="rounded-md border border-edge bg-cream text-xs">
+                <div className="mt-1 grid gap-1">{scheduled.map((event) => <details key={event.id} className={"rounded-md border text-xs " + (event.unavailable ? "border-red-200 bg-red-50 text-red-900" : "border-edge bg-cream")}>
                   <summary className="cursor-pointer px-1.5 py-1.5">
-                    <span className="font-semibold">{event.startsAt < dayStart ? "Continues" : shortTime.format(event.startsAt)}</span>
+                    <span className="font-semibold">{event.unavailable ? "Unavailable" : event.startsAt < dayStart ? "Continues" : shortTime.format(event.startsAt)}</span>
                     <span className="block break-all">{event.title}</span>
                   </summary>
                   <div className="border-t border-edge bg-white p-1.5">
