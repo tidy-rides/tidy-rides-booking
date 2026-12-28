@@ -240,7 +240,12 @@ try {
   const installHtml = await (await fetch(base + "/employee/install")).text();
   assert.match(installHtml, /Install Tidy Rides/);
   assert.match(installHtml, /rel="manifest" href="\/employee-app\/manifest.webmanifest"/);
-  assert.match(installHtml, /apple-touch-icon.png/);
+  assert.match(installHtml, /apple-touch-icon\.png\?v=2/);
+  assert.match(installHtml, /favicon\.ico\?v=2/);
+  assert.match(installHtml, /name="theme-color" content="#4A6CF7"/i);
+  const appleIcon = Buffer.from(await (await fetch(base + "/employee-app/apple-touch-icon.png?v=2")).arrayBuffer());
+  assert.equal(appleIcon.readUInt32BE(16), 180);
+  assert.equal(appleIcon.readUInt32BE(20), 180);
   assert.doesNotMatch(await (await fetch(base + "/book")).text(), /employee-app\/manifest.webmanifest/);
   const manifestResponse = await fetch(base + "/employee-app/manifest.webmanifest");
   assert.equal(manifestResponse.status, 200);
@@ -248,9 +253,22 @@ try {
   assert.equal(manifest.scope, "/employee");
   assert.equal(manifest.start_url, "/employee/login");
   assert.equal(manifest.display, "standalone");
+  assert.equal(manifest.theme_color, "#4A6CF7");
+  assert.equal(manifest.background_color, "#FFF6F0");
+  assert.ok(manifest.icons.some((icon) => icon.purpose === "maskable" && icon.sizes === "512x512"));
+  const faviconResponse = await fetch(base + "/favicon.ico?v=2");
+  assert.equal(faviconResponse.status, 200);
+  const favicon = Buffer.from(await faviconResponse.arrayBuffer());
+  assert.equal(favicon.readUInt16LE(2), 1);
+  const faviconSizes = Array.from({ length: favicon.readUInt16LE(4) }, (_, i) => [favicon[6 + i * 16], favicon[7 + i * 16]]);
+  assert.deepEqual(faviconSizes, [[48, 48], [32, 32], [16, 16]]);
+  for (const route of ["/book", "/embed/book", "/pay-booking"]) {
+    assert.match(await (await fetch(base + route)).text(), /favicon\.ico\?v=2/, route);
+  }
   for (const icon of manifest.icons) {
     const iconResponse = await fetch(base + icon.src);
     assert.equal(iconResponse.status, 200);
+    assert.match(icon.src, /\?v=2$/);
     const image = Buffer.from(await iconResponse.arrayBuffer());
     const [width, height] = icon.sizes.split("x").map(Number);
     assert.equal(image.readUInt32BE(16), width);

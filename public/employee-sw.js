@@ -30,7 +30,7 @@ self.addEventListener("push", (event) => {
   } catch { /* Keep generic notification even for an empty payload. */ }
   event.waitUntil(self.registration.showNotification("New Tidy Rides assignment", {
     body: "You have an assigned booking. Open your employee portal for details.",
-    icon: "/employee-app/icon-192.png",
+    icon: "/employee-app/icon-192.png?v=2",
     tag,
   }));
 });
