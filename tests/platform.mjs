@@ -35,6 +35,7 @@ const messages = [];
 const sessions = new Map();
 const intents = new Map();
 let smsAttempts = 0;
+let failInvitationEmail = false;
 const pushRequests = [];
 const vapid = generateVAPIDKeys();
 
@@ -46,8 +47,14 @@ const providers = createServer(async (request, response) => {
   let result;
   if (request.url === "/emails") {
     assert.equal(request.headers.authorization, "Bearer local_resend_key");
-    messages.push(JSON.parse(payload));
-    result = { id: randomUUID() };
+    const emailMessage = JSON.parse(payload);
+    if (failInvitationEmail && emailMessage.subject === "Welcome to Tidy Rides — set your password") {
+      response.statusCode = 503;
+      result = { error: "Fixture email failure" };
+    } else {
+      messages.push(emailMessage);
+      result = { id: randomUUID() };
+    }
   } else if (request.url === "/messages") {
     assert.equal(request.method, "POST");
     assert.equal(request.headers.authorization, "quo_fixture_key");
@@ -443,6 +450,72 @@ try {
   await database.query("delete from users where id=$1", [contractor]);
   await database.query("delete from appointment_windows where id=$1", [targetWindow]);
   console.log("Passed contractor contact, push access control, encrypted delivery, all assignment channels and duplicate prevention.");
+
+  // Initial contractor invitations use a dedicated, hashed single-use token.
+  const invitationEmail = "invited-contractor@example.test", invitePassword = "invitation-fixture-password";
+  const welcome = (email) => messages.filter((message) => message.subject === "Welcome to Tidy Rides — set your password" && message.to?.includes(email));
+  const inviteLink = (email) => welcome(email).at(-1).text.match(/https?:\/\/[^\s]+\/employee\/setup-password#token=[A-Za-z0-9_-]{43}/)[0];
+  const inviteToken = (email) => inviteLink(email).split("#token=")[1];
+  const addInvitation = { action: "employee", email: invitationEmail, displayName: "Jordan" };
+  await details(await post("/api/portal", addInvitation, employeeCookie), 401); // former contractor was deleted
+  failInvitationEmail = true;
+  const failedDelivery = await details(await post("/api/portal", addInvitation, adminCookie), 200);
+  assert.equal(failedDelivery.warning, true);
+  const { rows: [invited] } = await database.query("select id,password_hash from users where email=$1", [invitationEmail]);
+  assert.equal(invited.password_hash, null);
+  assert.equal(welcome(invitationEmail).length, 0);
+  failInvitationEmail = false;
+  const inviteAgain = { action: "employee-invite", employeeId: invited.id };
+  const fixtureEmployeeCookie = await auth(employee);
+  await details(await post("/api/portal", inviteAgain, fixtureEmployeeCookie), 403);
+  await details(await post("/api/portal", inviteAgain, adminCookie), 200);
+  const token1 = inviteToken(invitationEmail);
+  const { rows: [storedInvite] } = await database.query("select digest,created_at,expires_at from employee_invitations where employee_id=$1", [invited.id]);
+  assert.equal(storedInvite.digest, createHash("sha256").update(token1).digest("hex"));
+  assert.equal(new Date(storedInvite.expires_at).getTime() - new Date(storedInvite.created_at).getTime(), 48 * 60 * 60 * 1000);
+  await details(await post("/api/portal", addInvitation, adminCookie), 200);
+  assert.equal(welcome(invitationEmail).length, 1);
+  await details(await post("/api/portal", inviteAgain, adminCookie), 429);
+  const setup = (token, password = invitePassword, confirmPassword = password) =>
+    post("/api/employee/setup-password", { token, password, confirmPassword });
+  await database.query("update employee_invitations set expires_at=now()-interval '1 minute',created_at=now()-interval '2 minutes' where employee_id=$1", [invited.id]);
+  await details(await setup(token1), 409);
+  await details(await post("/api/portal", inviteAgain, adminCookie), 200);
+  const token2 = inviteToken(invitationEmail);
+  assert.notEqual(token2, token1);
+  await details(await setup(token1), 409);
+  await details(await setup(token2, invitePassword, "mismatch"), 422);
+  await details(await setup(token2, "short"), 400);
+  // A contractor email change invalidates an outstanding invite.
+  const newInvitationEmail = "invited-updated@example.test";
+  await details(await post("/api/portal", { action: "employee-contact", employeeId: invited.id, email: newInvitationEmail }, adminCookie), 200);
+  await details(await setup(token2), 409);
+  await details(await post("/api/portal", inviteAgain, adminCookie), 200);
+  const token3 = inviteToken(newInvitationEmail);
+  await details(await post("/api/portal", { action: "employee-state", employeeId: invited.id, active: false }, adminCookie), 200);
+  await details(await setup(token3), 409);
+  await details(await post("/api/portal", inviteAgain, adminCookie), 404);
+  await details(await post("/api/portal", { action: "employee-state", employeeId: invited.id, active: true }, adminCookie), 200);
+  await details(await post("/api/portal", inviteAgain, adminCookie), 200);
+  const token4 = inviteToken(newInvitationEmail);
+  const race = await Promise.all([setup(token4), setup(token4)]);
+  assert.deepEqual(race.map((response) => response.status).sort(), [200, 409]);
+  const { rows: [initialized] } = await database.query("select password_hash,email_verified_at from users where id=$1", [invited.id]);
+  assert.match(initialized.password_hash, /^[a-f0-9]{32}:[a-f0-9]{128}$/);
+  assert.ok(initialized.email_verified_at);
+  await details(await post("/api/portal", inviteAgain, adminCookie), 409);
+  await details(await setup(token4), 409);
+  const { rows: [inviteCount] } = await database.query("select count(*)::integer as count from employee_invitations where employee_id=$1", [invited.id]);
+  assert.equal(inviteCount.count, 0);
+  // Existing invitation cannot overwrite a password assigned by the administrator.
+  const manualEmail = "manual-password-invite@example.test";
+  await details(await post("/api/portal", { action: "employee", email: manualEmail }, adminCookie), 200);
+  const { rows: [manualEmployee] } = await database.query("select id from users where email=$1", [manualEmail]);
+  const manualToken = inviteToken(manualEmail);
+  await details(await post("/api/portal", { action: "employee-password", employeeId: manualEmployee.id, password: invitePassword }, adminCookie), 200);
+  await details(await setup(manualToken), 409);
+  await database.query("delete from users where id in ($1,$2)", [invited.id, manualEmployee.id]);
+  console.log("Passed contractor invitation delivery failure, admin resend, token hash, expiry, email change, deactivation, single use and password reset protection.");
 
   // Recurring scheduling and date-specific exceptions use the real assignment and calendar queries.
   const recurringId = randomUUID(), recurringEmail = "recurring@example.test", recurringWindow = randomUUID();
@@ -890,7 +963,7 @@ try {
   await menuButton.click();
   const drawer = pwaPage.getByRole("dialog");
   const navigation = drawer.getByRole("navigation", { name: "Employee modules" });
-  for (const name of ["Availability", "Service ZIP Codes", "Assigned Jobs", "Notifications"]) {
+  for (const name of ["Availability", "Service ZIP Codes", "Assigned Jobs", "Notifications", "Profile Settings"]) {
     await navigation.getByRole("link", { name, exact: true }).waitFor();
   }
   await pwaPage.keyboard.press("Escape");
@@ -899,8 +972,12 @@ try {
   await navigation.getByRole("link", { name: "Notifications", exact: true }).click();
   await pwaPage.getByRole("heading", { name: "Notifications", exact: true }).waitFor();
   await drawer.waitFor({ state: "hidden" });
-  await pwaPage.getByRole("link", { name: "My profile", exact: true }).click();
-  await pwaPage.getByRole("heading", { name: "My profile", exact: true }).waitFor();
+  assert.equal(await pwaPage.getByRole("banner").getByRole("link", { name: "My profile", exact: true }).count(), 0);
+  assert.equal(await pwaPage.getByRole("banner").getByRole("link", { name: "Profile Settings", exact: true }).count(), 0);
+  await menuButton.click();
+  await navigation.getByRole("link", { name: "Profile Settings", exact: true }).click();
+  await pwaPage.getByRole("heading", { name: "Profile Settings", exact: true }).waitFor();
+  await drawer.waitFor({ state: "hidden" });
   assert.equal(await pwaPage.getByLabel("Account email").getAttribute("readonly"), "");
   await pwaPage.getByLabel("Customer-facing name").fill("Taylor");
   await pwaPage.getByLabel("Phone number (optional)").fill("(555) 123-4567");
@@ -1273,6 +1350,30 @@ try {
   await operate(operator.context, passwordAction);
   assert.equal((await staff.context.request.get(base + "/api/portal")).status(), 401);
 
+  const onboardingEmail = "onboarding-browser@example.test";
+  await operator.page.goto(base + "/admin?module=contractors");
+  await operator.page.getByLabel("Contractor email", { exact: true }).fill(onboardingEmail);
+  await operator.page.getByRole("button", { name: "Add contractor", exact: true }).click();
+  await operator.page.getByText("Password setup email sent.", { exact: true }).waitFor();
+  const onboardingContext = await browser.newContext();
+  const onboardingPage = await onboardingContext.newPage();
+  await onboardingPage.goto(inviteLink(onboardingEmail));
+  await onboardingPage.getByLabel("New password", { exact: true }).fill(invitePassword);
+  await onboardingPage.getByLabel("Confirm password", { exact: true }).fill(invitePassword);
+  assert.equal(new URL(onboardingPage.url()).hash, "");
+  await onboardingPage.getByRole("button", { name: "Set password", exact: true }).click();
+  await onboardingPage.waitForURL(base + "/employee/login?password=setup");
+  await onboardingPage.getByLabel("Employee email").fill(onboardingEmail);
+  await onboardingPage.getByLabel("Password", { exact: true }).fill(invitePassword);
+  await onboardingPage.getByRole("button", { name: "Sign in", exact: true }).click();
+  await onboardingPage.getByRole("heading", { name: "Availability", exact: true }).waitFor();
+  await onboardingPage.getByRole("link", { name: "Profile Settings", exact: true }).click();
+  await onboardingPage.getByLabel("Account email").waitFor();
+  assert.equal(await onboardingPage.getByLabel("Account email").inputValue(), onboardingEmail);
+  await onboardingContext.close();
+  await database.query("delete from users where email=$1", [onboardingEmail]);
+  console.log("Passed admin add contractor, invitation email, direct password setup and employee password login.");
+
   const contractor = await browser.newContext();
   const employeeLogin = await contractor.newPage();
   const tryPassword = async () => {
@@ -1290,8 +1391,8 @@ try {
   await operate(operator.context, { action: "employee-state", employeeId: employee, active: true });
   await tryPassword();
   await employeeLogin.getByRole("heading", { name: "Availability", exact: true }).waitFor();
-  await employeeLogin.getByRole("link", { name: "My profile", exact: true }).click();
-  await employeeLogin.getByRole("heading", { name: "My profile", exact: true }).waitFor();
+  await employeeLogin.getByRole("link", { name: "Profile Settings", exact: true }).click();
+  await employeeLogin.getByRole("heading", { name: "Profile Settings", exact: true }).waitFor();
   await employeeLogin.getByRole("button", { name: "Sign out" }).click();
   await employeeLogin.waitForURL(base + "/employee/login");
   assert.equal((await contractor.request.get(base + "/api/portal")).status(), 401);
@@ -1302,7 +1403,7 @@ try {
   await operate(contractor, { action: "employee-contact", employeeId: employee, email: "unauthorized@example.test" }, 403);
   await operate(contractor, { action: "my-password", currentPassword: "wrong", password: updatedPassword, confirmPassword: updatedPassword }, 403);
   await operate(contractor, { action: "my-password", currentPassword: password, password: updatedPassword, confirmPassword: "does-not-match" }, 422);
-  await employeeLogin.getByRole("link", { name: "My profile", exact: true }).click();
+  await employeeLogin.getByRole("link", { name: "Profile Settings", exact: true }).click();
   await employeeLogin.getByLabel("Current password").fill(password);
   await employeeLogin.getByLabel("New password", { exact: true }).fill(updatedPassword);
   await employeeLogin.getByLabel("Confirm new password").fill(updatedPassword);

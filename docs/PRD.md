@@ -21,3 +21,5 @@ Bookings work standalone and on approved embed origins. Concurrent requests resp
 Employee portal: responsive left navigation drawer and profile screen with contact settings, password management and sign-out. Admins manage the same contact details, login email, and password resets while preserving contractor job and scheduling history.
 
 Contractor availability: employees and admins can set usual weekly hours, including overnight shifts, add date-specific days off/vacations and substitute hours, and retain existing one-off shifts for extra availability. Both calendars reflect effective coverage; changes must not leave an assigned active booking or unpaid draft uncovered.
+
+Contractor onboarding: adding a contractor sends a secure password setup invitation with an expiry and admin resend capability. The contractor creates their initial password directly from the invitation without first signing in through an email login link. The employee navigation includes Profile Settings rather than a separate profile icon.

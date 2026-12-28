@@ -13,6 +13,7 @@ export async function submitOperation(_: { message: string; ok?: boolean }, form
   const clean = Object.fromEntries([...form.entries()].filter(([key]) => !key.startsWith("$ACTION_")));
   const input: Record<string, unknown> = { ...clean, active: form.has("active"), requiresMakeModel: form.has("requiresMakeModel"), extraIds: form.getAll("extraIds") };
   if (["employee", "employee-contact", "my-notifications"].includes(String(input.action))) input.smsConsent = form.has("smsConsent");
+  let result: Awaited<ReturnType<typeof applyOperation>>;
   try {
     if (input.action === "catalog") {
       const scale = bookingConfig()?.scale ?? 100;
@@ -42,7 +43,7 @@ export async function submitOperation(_: { message: string; ok?: boolean }, form
       input.startMinute = input.startMinute === "" ? null : Number(input.startMinute);
       input.endMinute = input.endMinute === "" ? null : Number(input.endMinute);
     }
-    await applyOperation(user, input);
+    result = await applyOperation(user, input);
     if (input.action === "my-password") await signOut();
     revalidatePath("/" + user.role);
     if (form.get("action") === "progress") {
@@ -58,5 +59,5 @@ export async function submitOperation(_: { message: string; ok?: boolean }, form
     return { message: error instanceof PortalError ? error.message : "Unable to save your changes. Try again." };
   }
   if (input.action === "my-password") redirect("/employee/login?password=changed");
-  return { message: "Saved.", ok: true };
+  return { message: result.message ?? "Saved.", ok: !result.warning };
 }

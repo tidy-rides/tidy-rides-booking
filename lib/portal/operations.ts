@@ -2,7 +2,8 @@ import { and, asc, count, desc, eq, gt, gte, inArray, isNull, lt, lte, ne, or, s
 import { z } from "zod";
 import { Temporal } from "@js-temporal/polyfill";
 import { hashPassword, verifyEmployeeCurrentPassword } from "@/lib/auth/admin-password";
-import { loginLinks, sessions } from "@/lib/auth/schema";
+import { employeeInvitations, loginLinks, sessions } from "@/lib/auth/schema";
+import { stageEmployeeInvitation, deliverEmployeeInvitation } from "@/lib/auth/employee-invitation";
 import { pickupAndDeliveryService } from "@/lib/booking/fulfillment";
 import { getDb } from "@/lib/db";
 import { appointmentWindows, bookings, catalog, catalogItemExtras, serviceAreas, users } from "@/lib/db/schema";
@@ -72,6 +73,7 @@ const schemas = z.discriminatedUnion("action", [
   z.object({ action: z.literal("window"), zip: zip.or(z.literal(nationwideWindowZip)), serviceId: uuid, capacity: quantity, ...range }),
   z.object({ action: z.literal("window-settings"), id: uuid, capacity: quantity, active: z.boolean() }),
   z.object({ action: z.literal("employee"), email: z.string().trim().toLowerCase().pipe(z.email().max(254)), ...contact }),
+  z.object({ action: z.literal("employee-invite"), employeeId: uuid }),
   z.object({ action: z.literal("employee-contact"), employeeId: uuid, email: z.string().trim().toLowerCase().pipe(z.email().max(254)).optional(), ...contact }),
   z.object({ action: z.literal("my-notifications"), ...contact }),
   z.object({ action: z.literal("my-password"), currentPassword: z.string().max(256).default(""), password: z.string().min(14).max(256), confirmPassword: z.string().max(256) }),
@@ -107,7 +109,7 @@ export class PortalError extends Error {
 }
 
 type User = typeof users.$inferSelect;
-const adminActions = new Set(["catalog", "item-extras", "window", "window-settings", "employee", "employee-contact", "employee-password", "employee-state", "employee-settings", "shift", "remove-shift", "assign", "cash-received", "cancel-draft", "management-link", "cancel", "refund", "decision"]);
+const adminActions = new Set(["catalog", "item-extras", "window", "window-settings", "employee", "employee-invite", "employee-contact", "employee-password", "employee-state", "employee-settings", "shift", "remove-shift", "assign", "cash-received", "cancel-draft", "management-link", "cancel", "refund", "decision"]);
 
 const employeeActions = new Set(["my-notifications", "my-password", "update-shift", "add-availability", "withdraw-shift", "progress", "add-contractor-zips", "remove-contractor-zip"]);
 
@@ -186,6 +188,8 @@ export async function applyOperation(user: User, raw: unknown) {
   }
 
   if ("smsConsent" in input && input.smsConsent && !input.phone) throw new PortalError("Enter a phone number before enabling SMS.", 422);
+  let inviteToSend: Awaited<ReturnType<typeof stageEmployeeInvitation>> | undefined;
+  let message: string | undefined;
   let assignmentToNotify: string | undefined;
   let customerToNotify: string | undefined;
   if (input.action === "my-password") {
@@ -265,11 +269,20 @@ export async function applyOperation(user: User, raw: unknown) {
       }
       case "employee": {
         const [existing] = await db.select().from(users).where(eq(users.email, input.email));
-        if (existing?.role === "employee") break;
+        if (existing?.role === "employee") { message = "Contractor already exists. Use Send password setup email in their profile if needed."; break; }
         if (existing) throw new PortalError("This email already belongs to another account role.");
-        if (!(await db.insert(users).values({ email: input.email, role: "employee", contractorDisplayName: input.displayName || null, contractorPhone: input.phone || null, contractorSmsConsent: input.smsConsent }).onConflictDoNothing().returning()).length) {
-          throw new PortalError("This email was just registered.");
-        }
+        const [employee] = await db.insert(users).values({ email: input.email, role: "employee", contractorDisplayName: input.displayName || null, contractorPhone: input.phone || null, contractorSmsConsent: input.smsConsent }).onConflictDoNothing().returning({ id: users.id, email: users.email });
+        if (!employee) throw new PortalError("This email was just registered.");
+        inviteToSend = await stageEmployeeInvitation(db, employee);
+        break;
+      }
+      case "employee-invite": {
+        const [employee] = await db.select().from(users).where(and(eq(users.id, input.employeeId), eq(users.role, "employee"), eq(users.active, true))).for("update");
+        if (!employee) throw new PortalError("Active contractor was not found.", 404);
+        if (employee.passwordHash) throw new PortalError("This contractor already has a password. Use the password reset option instead.", 409);
+        const [recent] = await db.select({ createdAt: employeeInvitations.createdAt }).from(employeeInvitations).where(eq(employeeInvitations.employeeId, employee.id));
+        if (recent && new Date(recent.createdAt).getTime() > Date.now() - 60_000) throw new PortalError("Wait one minute before resending the invitation.", 429);
+        inviteToSend = await stageEmployeeInvitation(db, employee);
         break;
       }
       case "employee-contact":
@@ -283,6 +296,7 @@ export async function applyOperation(user: User, raw: unknown) {
           const [existing] = await db.select({ id: users.id }).from(users).where(eq(users.email, email));
           if (existing) throw new PortalError("This email already belongs to another account.");
           // Revoke outstanding sessions, sign-in links and device registrations when the login identity changes.
+          await db.delete(employeeInvitations).where(eq(employeeInvitations.employeeId, id));
           await db.delete(sessions).where(eq(sessions.userId, id));
           await db.delete(employeePushSubscriptions).where(eq(employeePushSubscriptions.employeeId, id));
           await db.delete(loginLinks).where(inArray(loginLinks.email, [target.email, email, "staff-password:" + target.email, "staff-password:" + email]));
@@ -324,6 +338,7 @@ export async function applyOperation(user: User, raw: unknown) {
           self ? and(eq(users.email, user.email), user.passwordHash ? eq(users.passwordHash, user.passwordHash) : isNull(users.passwordHash)) : undefined,
         )).returning({ id: users.id, email: users.email });
         if (!employee) throw new PortalError(self ? "Account credentials changed. Sign in again." : "Contractor was not found.", 409);
+        await db.delete(employeeInvitations).where(eq(employeeInvitations.employeeId, employee.id));
         await db.delete(sessions).where(eq(sessions.userId, employee.id));
         await db.delete(employeePushSubscriptions).where(eq(employeePushSubscriptions.employeeId, employee.id));
         await db.delete(loginLinks).where(inArray(loginLinks.email, [employee.email, "staff-password:" + employee.email]));
@@ -343,6 +358,7 @@ export async function applyOperation(user: User, raw: unknown) {
         )).returning({ id: users.id });
         if (!employee) throw new PortalError("Contractor was not found.", 404);
         if (!input.active) {
+          await db.delete(employeeInvitations).where(eq(employeeInvitations.employeeId, employee.id));
           await db.delete(sessions).where(eq(sessions.userId, employee.id));
           await db.delete(employeePushSubscriptions).where(eq(employeePushSubscriptions.employeeId, employee.id));
         }
@@ -582,4 +598,9 @@ export async function applyOperation(user: User, raw: unknown) {
   });
   const bookingToNotify = assignmentToNotify ?? customerToNotify;
   if (bookingToNotify) dispatchBookingNotifications(bookingToNotify, Boolean(assignmentToNotify));
+  if (inviteToSend) {
+    const sent = await deliverEmployeeInvitation(inviteToSend);
+    return { message: sent ? "Password setup email sent." : "Contractor saved, but the setup email could not be sent. Use Send password setup email to retry.", warning: !sent };
+  }
+  return { message };
 }
