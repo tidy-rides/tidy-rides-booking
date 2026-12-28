@@ -3,7 +3,7 @@ import { smsEnabled } from "@/lib/integrations/providers";
 import { bookingConfig } from "@/lib/booking/config";
 import { listCatalog, listItemExtras } from "@/lib/booking/service";
 import { BookingForm } from "./booking-form";
-import { BookingIcon } from "./booking-icons";
+import { BookingBrand } from "./booking-brand";
 import "./booking.css";
 
 export async function BookingPage({ embedded = false }: { embedded?: boolean }) {
@@ -16,16 +16,17 @@ export async function BookingPage({ embedded = false }: { embedded?: boolean }) 
   const publicIds = new Set(catalog.map(({ id }) => id));
   const extraAssignments = itemExtras.filter(({ itemId, extraId }) => publicIds.has(itemId) && publicIds.has(extraId));
   const ready = ["service", "item"].every((kind) => catalog.some((row) => row.kind === kind));
-  return <div className="tidy-booking">
-    {!embedded && <header className="booking-header">
+  return <div className={"tidy-booking booking-branded" + (embedded ? " booking-embedded" : "")}>
+    <header className="booking-header">
       <div className="booking-nav-frame">
-        <a className="booking-brand" href="/book"><BookingIcon kind="brand" size={24} />Tidy Rides</a>
-        <nav aria-label="Main"><a className="booking-nav-current" href="#book">Book Now</a></nav>
+        <BookingBrand embedded={embedded} />
+        {!embedded && <nav aria-label="Main"><a className="booking-nav-current" href="#book">Book now</a></nav>}
       </div>
-    </header>}
+    </header>
     <main>
       <div className="booking-intro">
         <h1>Cleaner seats. Happier rides.</h1>
+        <span className="booking-tagline">Made for the Messy Years.</span>
         <p>Professional car seat and stroller cleaning with convenient pickup and delivery. Choose your items, pick a date and book in about a minute.</p>
       </div>
       <div className="booking-category"><span>Car Seat and Stroller Cleaning</span></div>

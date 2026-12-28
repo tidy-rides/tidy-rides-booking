@@ -266,6 +266,11 @@ try {
   assert.equal((await fetch(base + "/book")).headers.get("content-security-policy"), "frame-ancestors 'none'");
   const embedHtml = await embed.text();
   assert.match(embedHtml, /Select your items/);
+  assert.match(embedHtml, /tidy-rides-logo\.webp/);
+  assert.match(embedHtml, /Made for the Messy Years/);
+  for (const asset of ["/brand/tidy-rides-logo.webp", "/fonts/bagel-fat-one-latin.woff2", "/fonts/dm-sans-latin.woff2", "/fonts/fraunces-italic-latin.woff2"]) {
+    assert.equal((await fetch(base + asset)).status, 200, asset);
+  }
   assert.doesNotMatch(embedHtml, /pk_test_fixture/);
   assert.match(await (await fetch(base + "/book")).text(), /pk_test_fixture/);
 
@@ -614,6 +619,27 @@ try {
   await database.query("update catalog set price=4000 where id=$1", [service]);
   const pricingPage = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true });
   await pricingPage.goto(base + "/embed/book");
+  async function assertBookingBrand(page) {
+    const logo = page.getByRole("img", { name: "Tidy Rides — For the Messy Years" });
+    await logo.waitFor();
+    await page.evaluate(async () => { await document.fonts.ready; });
+    assert.ok(await logo.evaluate((img) => img.complete && img.naturalWidth > 0));
+    const brand = await page.locator(".booking-branded").evaluate((element) => ({
+      background: getComputedStyle(element).backgroundColor,
+      bodyFont: getComputedStyle(element).fontFamily,
+      titleFont: getComputedStyle(element.querySelector("h1")).fontFamily,
+      headingLoaded: document.fonts.check('400 36px "Bagel Fat One"'),
+      bodyLoaded: document.fonts.check('400 15px "DM Sans"'),
+      accentLoaded: document.fonts.check('italic 500 22px "Fraunces Accent"'),
+      overflow: document.documentElement.scrollWidth > window.innerWidth,
+    }));
+    assert.equal(brand.background, "rgb(255, 246, 240)");
+    assert.match(brand.bodyFont, /DM Sans/);
+    assert.match(brand.titleFont, /Bagel Fat One/);
+    assert.ok(brand.headingLoaded && brand.bodyLoaded && brand.accentLoaded);
+    assert.equal(brand.overflow, false);
+  }
+  await assertBookingBrand(pricingPage);
   const addSeat = pricingPage.getByRole("button", { name: "Add one Car Seat", exact: true });
   await addSeat.click();
   await addSeat.click();
@@ -768,6 +794,7 @@ try {
   const inlinePage = await browser.newPage();
   await stripeFixture(inlinePage);
   await inlinePage.goto(base + "/book");
+  await assertBookingBrand(inlinePage);
   // The card field is mounted before any booking details are entered or saved.
   await inlinePage.getByLabel("Fixture card number").waitFor();
   await inlinePage.getByLabel("Fixture card number").fill("fixture");

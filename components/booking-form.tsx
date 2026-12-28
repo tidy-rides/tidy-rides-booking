@@ -11,6 +11,7 @@ import { PrivateLink } from "./portal/private-link";
 import { Button } from "./ui/button";
 import { Elements, PaymentElement, useElements, useStripe } from "@stripe/react-stripe-js";
 import { loadStripe } from "@stripe/stripe-js/pure";
+import { bookingStripeAppearance } from "@/lib/integrations/stripe-appearance";
 
 type Catalog = readonly (typeof catalogTable.$inferSelect)[];
 type ItemUnit = { extras: string[]; makeModel: string };
@@ -62,7 +63,8 @@ export function BookingForm(props: BookingFormProps) {
   const stripe = useMemo(() => props.stripeKey ? loadStripe(props.stripeKey).catch(() => null) : null, [props.stripeKey]);
   const options = useMemo(() => ({
     mode: "payment" as const, amount: initialAmount, currency: props.config.currency.toLowerCase(), allowedPaymentMethodTypes: ["card"],
-  }), [props.config.currency, initialAmount]);
+    ...(props.admin ? {} : { appearance: bookingStripeAppearance }),
+  }), [props.config.currency, initialAmount, props.admin]);
   const [stripeLoadFailed, setStripeLoadFailed] = useState(false);
   useEffect(() => {
     let mounted = true;
