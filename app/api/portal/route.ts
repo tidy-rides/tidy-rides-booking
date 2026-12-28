@@ -29,8 +29,8 @@ export async function POST(request: Request) {
   const user = await currentUser();
   if (!user) return Response.json({ error: "Sign in to continue." }, { status: 401, headers: privateHeaders });
   try {
-    await applyOperation(user, await request.json().catch(() => null));
-    return Response.json({ ok: true }, { headers: privateHeaders });
+    const result = await applyOperation(user, await request.json().catch(() => null));
+    return Response.json({ ok: true, ...result }, { headers: privateHeaders });
   } catch (error) {
     return Response.json({ error: error instanceof PortalError ? error.message : "Unable to save changes." },
       { status: error instanceof PortalError ? error.status : 500, headers: privateHeaders });

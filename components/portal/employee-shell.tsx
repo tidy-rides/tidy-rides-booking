@@ -8,17 +8,17 @@ export const employeeModules = [
   ["coverage", "Service ZIP Codes"],
   ["jobs", "Assigned Jobs"],
   ["notifications", "Notifications"],
+  ["profile", "Profile Settings"],
 ] as const;
 
-type Module = typeof employeeModules[number][0] | "profile";
+type Module = typeof employeeModules[number][0];
 
 const control = "flex size-11 shrink-0 items-center justify-center rounded-xl border border-edge bg-white text-ink hover:bg-cream";
 
-function Icon({ name }: { name: "menu" | "close" | "profile" }) {
+function Icon({ name }: { name: "menu" | "close" }) {
   return <svg aria-hidden="true" viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
     {name === "menu" ? <path d="M4 6h16M4 12h16M4 18h16" />
-      : name === "close" ? <path d="m6 6 12 12M18 6 6 18" />
-      : <><circle cx="12" cy="8" r="3.5" /><path d="M4.5 20a7.5 7.5 0 0 1 15 0" /></>}
+       : <path d="m6 6 12 12M18 6 6 18" />}
   </svg>;
 }
 
@@ -53,8 +53,6 @@ export function EmployeeShell({ selected, email, displayName, children }: { sele
     <header className="sticky top-0 z-20 flex items-center gap-2 border-b border-edge bg-white px-3 py-3 sm:px-6">
       <button type="button" aria-label="Open employee menu" aria-haspopup="dialog" aria-expanded={open} aria-controls={dialogId}
         className={control + " md:hidden"} onClick={() => { drawer.current?.showModal(); setOpen(true); }}><Icon name="menu" /></button>
-      <Link href="/employee?module=profile" prefetch={false} aria-label="My profile" aria-current={selected === "profile" ? "page" : undefined}
-        className={control + (selected === "profile" ? " border-forest bg-cream" : "")}><Icon name="profile" /></Link>
       <Link href="/employee" className="ml-1 min-w-0 truncate font-serif text-2xl font-semibold">Tidy Rides</Link>
       <span className="ml-auto hidden max-w-72 truncate text-sm text-muted sm:block">{displayName || email}</span>
     </header>
@@ -66,10 +64,10 @@ export function EmployeeShell({ selected, email, displayName, children }: { sele
           <h2 id={title} className="font-serif text-2xl font-semibold">Tidy Rides</h2>
           <button type="button" aria-label="Close employee menu" className={control} onClick={close}><Icon name="close" /></button>
         </div>
-        <Link href="/employee?module=profile" prefetch={false} onClick={close} className="mb-5 flex min-w-0 items-center gap-3 rounded-xl bg-cream p-3">
-          <span className="flex size-11 shrink-0 items-center justify-center rounded-full bg-white text-forest"><Icon name="profile" /></span>
-          <span className="min-w-0"><span className="block truncate text-sm font-semibold">{displayName || "My profile"}</span><span className="block truncate text-xs text-muted">{email}</span></span>
-        </Link>
+        <div className="mb-4 min-w-0 rounded-xl bg-cream p-3">
+          <span className="block truncate text-sm font-semibold">{displayName || email}</span>
+          {displayName && <span className="block truncate text-xs text-muted">{email}</span>}
+        </div>
         <Navigation selected={selected} close={close} />
       </div>
     </dialog>
@@ -78,7 +76,7 @@ export function EmployeeShell({ selected, email, displayName, children }: { sele
         <div className="sticky top-24"><Navigation selected={selected} /></div>
       </aside>
       <main className="min-w-0 p-4 sm:p-7 lg:p-9">
-        <h1 className="mb-5 font-serif text-3xl font-semibold tracking-tight sm:text-4xl">{selected === "profile" ? "My profile" : employeeModules.find(([id]) => id === selected)?.[1]}</h1>
+        <h1 className="mb-5 font-serif text-3xl font-semibold tracking-tight sm:text-4xl">{employeeModules.find(([id]) => id === selected)?.[1]}</h1>
         {children}
       </main>
     </div>

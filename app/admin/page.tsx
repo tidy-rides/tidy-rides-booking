@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { bookingConfig } from "@/lib/booking/config";
 import { staffCapacityEnabled } from "@/lib/booking/staffing";
 import { and, asc, eq, inArray, or } from "drizzle-orm";
@@ -201,6 +202,7 @@ async function Contractors() {
   return <Panel id="contractors" title="Manage contractors">
     <p className="mb-4 text-sm text-muted">Priority 1 is highest. Contractors without a priority are considered after ranked contractors.</p>
     <h3 className="mb-3 font-semibold">Add contractor</h3>
+    <p className="mb-3 text-sm text-muted">New contractors receive a one-time email to set their password. The link expires after 48 hours.</p>
           <OperationForm operation="employee" label="Add contractor">
             <Input name="email" label="Contractor email" type="email" required />
             <Input name="displayName" label="Customer-facing name" maxLength={100} />
@@ -212,6 +214,8 @@ async function Contractors() {
               <summary className="cursor-pointer break-all text-sm font-medium">
                 {employee.email} · {employee.active ? "Active" : "Inactive"} · Priority {employee.priority ?? "unset"} · {employee.share === null ? "Share unset" : employee.share / 100 + "% share"}
               </summary>
+              {employee.active && <Link className="mt-3 inline-block text-sm font-semibold text-forest underline underline-offset-4"
+                href={"/admin?module=schedule&contractor=" + employee.id + "#recurring-availability"}>Manage weekly schedule and exceptions</Link>}
               <OperationForm operation="employee-contact" label="Save contractor profile" className="mt-3">
                 <Input name="displayName" label="Customer-facing name" defaultValue={employee.displayName ?? ""} maxLength={100} />
                 <input type="hidden" name="employeeId" value={employee.id} />
@@ -228,6 +232,10 @@ async function Contractors() {
                     defaultValue={employee.share === null ? "" : employee.share / 100} />
                 </div>
               </OperationForm>
+              {employee.active && !employee.hasPassword && <OperationForm operation="employee-invite" label="Send password setup email" className="mt-3">
+                <input type="hidden" name="employeeId" value={employee.id} />
+                <p className="text-sm text-muted">Resending invalidates the previous setup link.</p>
+              </OperationForm>}
               <OperationForm operation="employee-password" label={employee.hasPassword ? "Reset password" : "Set password"} className="mt-3">
                 <input type="hidden" name="employeeId" value={employee.id} />
                 <p className="text-sm text-muted">Resetting the password signs the contractor out on all devices.</p>

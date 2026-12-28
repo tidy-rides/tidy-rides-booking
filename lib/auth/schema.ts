@@ -14,3 +14,12 @@ export const sessions = pgTable("sessions", {
   userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
 });
+
+// Separate from sign-in links: an invitation can only set an initial contractor password.
+export const employeeInvitations = pgTable("employee_invitations", {
+  employeeId: uuid("employee_id").primaryKey().references(() => users.id, { onDelete: "cascade" }),
+  digest: text().notNull().unique(),
+  email: text().notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+});

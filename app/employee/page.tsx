@@ -1,14 +1,16 @@
 import Link from "next/link";
-import { and, asc, eq, gt, lt } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import { requireRole } from "@/lib/auth/session";
 import { getDb } from "@/lib/db";
-import { contractorZips, shifts } from "@/lib/db/operations";
+import { contractorZips } from "@/lib/db/operations";
 import { portalBookings } from "@/lib/portal/operations";
 import { BookingCard, ProgressForm } from "@/components/portal/booking";
 import { calendarMonth, MonthCalendar } from "@/components/portal/month-calendar";
 import { EmployeeShell } from "@/components/portal/employee-shell";
 import { logoutEmployee } from "./login/actions";
 import { Button } from "@/components/ui/button";
+import { calendarAvailability, calendarBlackouts } from "@/lib/booking/availability";
+import { RecurringAvailability } from "@/components/portal/recurring-availability";
 import { AvailabilityDialog } from "@/components/portal/availability-dialog";
 import { OperationForm } from "@/components/portal/form";
 import { Panel, Pagination, pageNumber, Input } from "@/components/portal/shared";
@@ -36,10 +38,22 @@ async function Availability({ employeeId, query }: { employeeId: string; query: 
   const { month, monthValue, today, nextMonth, from, to, zone } = calendar;
   const now = new Date();
   const href = (monthParam: string) => "/employee?month=" + monthParam + "#upcoming-shifts";
-  const schedule = await getDb().select().from(shifts).where(and(
-    eq(shifts.employeeId, employeeId), gt(shifts.endsAt, now), gt(shifts.endsAt, from), lt(shifts.startsAt, to),
-  )).orderBy(asc(shifts.startsAt));
-  return <section id="upcoming-shifts" aria-label="Upcoming shifts" className="min-w-0 rounded-xl border border-edge bg-white p-4 sm:p-6">
+  const [schedule, blackouts] = await Promise.all([
+    calendarAvailability(from, to, employeeId), calendarBlackouts(from, to, employeeId),
+  ]);
+  const events = [
+    ...schedule.filter((shift) => shift.endsAt > now).map((shift) => ({
+      id: shift.sourceId + "-" + shift.startsAt.toISOString(), startsAt: shift.startsAt, endsAt: shift.endsAt,
+      title: shift.source === "manual" ? "Available" : shift.source === "weekly" ? "Weekly availability" : "Modified hours",
+      detail: shift.source === "manual" && shift.originalStart > now
+        ? <AvailabilityDialog zone={zone} today={today.toString()} shift={{ id: shift.sourceId, startsAt: shift.originalStart, endsAt: shift.originalEnd }} />
+        : <Link href="#recurring-availability" className="underline">Manage weekly schedule or exceptions</Link>,
+    })),
+    ...blackouts.filter((entry) => entry.endsAt > now).map((entry) => ({ ...entry, title: "Day off / vacation", unavailable: true,
+      detail: <Link href="#recurring-availability" className="underline">Manage exception</Link> })),
+  ];
+  return <div className="grid gap-4"><RecurringAvailability employeeId={employeeId} today={today.toString()} zone={zone} />
+    <section id="upcoming-shifts" aria-label="Upcoming shifts" className="min-w-0 rounded-xl border border-edge bg-white p-4 sm:p-6">
     <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
       <p className="text-sm text-muted">Existing jobs must stay covered when you change a shift.</p>
       <AvailabilityDialog zone={zone} today={today.toString()} />
@@ -52,12 +66,9 @@ async function Availability({ employeeId, query }: { employeeId: string; query: 
         {month.year < 2099 || month.month < 12 ? <Link href={href(monthValue(nextMonth))}>Next</Link> : null}
       </nav>
     </div>
-    {!schedule.length && <p className="mb-3 text-sm text-muted">No upcoming shifts in this view.</p>}
-    <MonthCalendar calendar={calendar} events={schedule.map((shift) => ({
-      ...shift, title: "Available", detail: shift.startsAt > now
-        ? <AvailabilityDialog zone={zone} today={today.toString()} shift={shift} /> : null,
-    }))} />
-  </section>;
+    {!events.length && <p className="mb-3 text-sm text-muted">No upcoming shifts in this view.</p>}
+    <MonthCalendar calendar={calendar} events={events} />
+  </section></div>;
 }
 
 async function AssignedJobs({ user, page }: { user: Awaited<ReturnType<typeof requireRole>>; page: number }) {

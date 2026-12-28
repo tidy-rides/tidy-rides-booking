@@ -7,7 +7,7 @@ export default function EmployeeInstallPage() {
     <div className="mt-6 flex items-center gap-4">
       {/* The actual device icon, not a decorative stock image. */}
       {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img src="/employee-app/icon-192.png" alt="" width={72} height={72} className="rounded-2xl shadow-sm" />
+      <img src="/employee-app/icon-192.png?v=2" alt="" width={72} height={72} className="rounded-2xl shadow-sm" />
       <div>
         <h1 className="font-serif text-3xl font-semibold tracking-tight sm:text-4xl">Install Tidy Rides</h1>
         <p className="mt-1 text-sm text-muted">Employee app · Manage your schedule and assigned jobs.</p>

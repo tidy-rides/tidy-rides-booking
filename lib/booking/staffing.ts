@@ -1,6 +1,8 @@
 import { sql, type SQLWrapper } from "drizzle-orm";
 import { appointmentWindows, bookings, users } from "@/lib/db/schema";
-import { contractorZips, shifts } from "@/lib/db/operations";
+import { contractorZips } from "@/lib/db/operations";
+
+import { availabilityCovers } from "./availability";
 
 export function staffCapacityEnabled() {
   return process.env.BOOKING_STAFF_CAPACITY !== "false";
@@ -12,9 +14,7 @@ export function availableStaff(start: SQLWrapper, end: SQLWrapper, zip: string, 
     where employee.role = 'employee' and employee.active
       ${contractorId ? sql`and employee.id = ${contractorId}` : sql.empty()}
       and exists (select 1 from ${contractorZips} coverage where coverage.employee_id = employee.id and coverage.zip = ${zip})
-      and exists (select 1 from ${shifts} shift
-        where shift.employee_id = employee.id
-        and shift.starts_at <= ${start} and shift.ends_at >= ${end})
+      and ${availabilityCovers(sql`employee.id`, start, end)}
       and not exists (select 1 from ${bookings} assigned
         join ${appointmentWindows} occupied on occupied.id = assigned.window_id
         where assigned.employee_id = employee.id and assigned.status <> 'cancelled'

@@ -1,13 +1,14 @@
 
 import type { Temporal } from "@js-temporal/polyfill";
-import { and, asc, eq, gt, inArray, lt } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, lt, sql } from "drizzle-orm";
 import Link from "next/link";
 import { calendarMonth, MonthCalendar, type CalendarEvent } from "./month-calendar";
 import { allUsZipsEnabled, nationwideWindowZip } from "@/lib/booking/coverage";
 import { pickupAndDeliveryService } from "@/lib/booking/fulfillment";
 import { staffCapacityEnabled } from "@/lib/booking/staffing";
 import { getDb } from "@/lib/db";
-import { shifts } from "@/lib/db/operations";
+import { availabilityCovers, calendarAvailability, calendarBlackouts } from "@/lib/booking/availability";
+import { RecurringAvailability } from "./recurring-availability";
 import { appointmentWindows, catalog, serviceAreas, users } from "@/lib/db/schema";
 import { OperationForm } from "./form";
 import { DateFields, Input, Select, Toggle } from "./shared";
@@ -24,11 +25,9 @@ export async function AdminSchedule({ module, query }: { module: ScheduleModule;
   const staff = await db.select({ id: users.id, email: users.email, active: users.active })
     .from(users).where(eq(users.role, "employee")).orderBy(asc(users.email));
   const contractor = staff.find((person) => person.id === query.contractor);
-  const schedules = isShifts || contractor ? await db.select({ shift: shifts, email: users.email })
-    .from(shifts).innerJoin(users, eq(users.id, shifts.employeeId)).where(and(
-      lt(shifts.startsAt, to), gt(shifts.endsAt, from),
-      contractor ? eq(shifts.employeeId, contractor.id) : undefined,
-    )).orderBy(asc(shifts.startsAt), asc(users.email)) : [];
+  const [schedules, blackouts] = isShifts ? await Promise.all([
+    calendarAvailability(from, to, contractor?.id), calendarBlackouts(from, to, contractor?.id),
+  ]) : [[], []];
   const services = isShifts ? [] : await db.select({ id: catalog.id, active: catalog.active })
     .from(catalog).where(and(eq(catalog.kind, "service"),
       pickupAndDeliveryService)).orderBy(asc(catalog.sortOrder), asc(catalog.name), asc(catalog.id));
@@ -39,18 +38,22 @@ export async function AdminSchedule({ module, query }: { module: ScheduleModule;
     services.length ? db.select().from(appointmentWindows).where(and(
       inArray(appointmentWindows.serviceId, services.map(({ id }) => id)),
       lt(appointmentWindows.startsAt, to), gt(appointmentWindows.endsAt, from),
+      contractor ? contractor.active ? availabilityCovers(sql`${contractor.id}::uuid`, appointmentWindows.startsAt, appointmentWindows.endsAt) : sql`false` : undefined,
     )).orderBy(asc(appointmentWindows.startsAt)) : [],
     db.select({ zip: serviceAreas.zip }).from(serviceAreas).where(eq(serviceAreas.active, true)).orderBy(asc(serviceAreas.zip)),
   ]);
   const activeAreas = areas.filter(({ zip }) => zip !== nationwideWindowZip);
   const now = new Date();
-  const events: CalendarEvent[] = isShifts ? schedules.map(({ shift, email }) => ({
-    ...shift, title: email,
-    detail: shift.startsAt > now ? <OperationForm operation="remove-shift" label="Remove shift">
-      <input type="hidden" name="id" value={shift.id} />
-    </OperationForm> : null,
-  })) : windows.filter((window) => !contractor || (contractor.active && schedules.some(({ shift }) =>
-    shift.startsAt <= window.startsAt && shift.endsAt >= window.endsAt))).map((window) => ({
+  const events: CalendarEvent[] = isShifts ? [
+    ...schedules.map((shift) => ({
+      id: shift.sourceId + "-" + shift.startsAt.toISOString(), startsAt: shift.startsAt, endsAt: shift.endsAt,
+      title: shift.email + (shift.source === "weekly" ? " · Weekly" : shift.source === "modified" ? " · Modified hours" : ""),
+      detail: shift.source === "manual" && shift.originalStart > now ? <OperationForm operation="remove-shift" label="Remove shift">
+        <input type="hidden" name="id" value={shift.sourceId} />
+      </OperationForm> : <Link href={"/admin?module=schedule&contractor=" + shift.employeeId + "#recurring-availability"} className="underline">Manage schedule</Link>,
+    })),
+    ...blackouts.map((entry) => ({ ...entry, title: entry.email + " · Day off", unavailable: true, detail: "Day off / vacation" })),
+  ] : windows.map((window) => ({
     ...window, title: (window.zip === nationwideWindowZip ? "Nationwide" : window.zip) + (window.active ? "" : " · Closed"),
     detail: <OperationForm operation="window-settings" label="Save window">
       <input type="hidden" name="id" value={window.id} />
@@ -63,6 +66,11 @@ export async function AdminSchedule({ module, query }: { module: ScheduleModule;
     module, month: monthValue(day), ...(contractor ? { contractor: contractor.id } : {}),
   }).toString();
   return <div className="grid gap-4">
+    {isShifts && contractor?.active && <div className="grid gap-3">
+      <h2 className="break-all text-lg font-semibold">Manage availability: {contractor.email}</h2>
+      <RecurringAvailability employeeId={contractor.id} today={today.toString()} zone={zone} admin />
+    </div>}
+    {isShifts && !contractor && <p className="text-sm text-muted">Select a contractor in the calendar filter to manage their recurring schedule and exceptions.</p>}
     <details className="rounded-xl border border-edge bg-white p-4">
       <summary className="cursor-pointer font-medium">{isShifts ? "Schedule a shift" : "Publish a Pickup & Delivery window"}</summary>
       <div className="mt-4">

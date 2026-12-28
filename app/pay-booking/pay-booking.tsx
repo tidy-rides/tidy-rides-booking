@@ -3,6 +3,7 @@ import { Elements, PaymentElement, useElements, useStripe } from "@stripe/react-
 import { loadStripe } from "@stripe/stripe-js/pure";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
+import { bookingStripeAppearance } from "@/lib/integrations/stripe-appearance";
 
 type Quote = { reference: string; status: string; total: number; currency: string; pickup: string; dropoff: string; timeZone: string; termsUrl: string; stripeKey?: string; canPay: boolean };
 async function requestPayment(token: string, action: "view" | "start") {
@@ -59,7 +60,7 @@ export function PayBooking() {
       <dl className="grid gap-3 sm:grid-cols-2"><div><dt className="text-sm text-muted">Pick-up</dt><dd>{format(quote.pickup)}</dd></div><div><dt className="text-sm text-muted">Drop-off by</dt><dd>{format(quote.dropoff)}</dd></div></dl>
       {submitted || ["confirmed", "in_progress", "completed"].includes(quote.status) ? <p role="status">{submitted ? "Payment submitted. Your booking is confirmed once Stripe verifies your payment." : "Your booking is confirmed. Thank you!"}</p>
       : !quote.canPay ? <p>This booking is no longer available for payment. Please contact Tidy Rides.</p>
-      : secret && stripe ? <Elements stripe={stripe} options={{ clientSecret: secret }}><CardForm amount={amount} onComplete={() => { setSubmitted(true); void requestPayment(token, "start").catch(() => undefined); }} /></Elements>
+      : secret && stripe ? <Elements stripe={stripe} options={{ clientSecret: secret, appearance: bookingStripeAppearance }}><CardForm amount={amount} onComplete={() => { setSubmitted(true); void requestPayment(token, "start").catch(() => undefined); }} /></Elements>
       : <><label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={accepted} onChange={(event) => setAccepted(event.target.checked)} /><span>I accept the <a className="underline" href={quote.termsUrl} target="_blank" rel="noopener noreferrer">booking terms</a>.</span></label>
         <Button type="button" disabled={!accepted || busy} onClick={start}>{busy ? "Preparing…" : "Continue to secure payment"}</Button></>}
       <a href={"/manage-booking#" + token} className="text-sm underline">Manage booking</a>

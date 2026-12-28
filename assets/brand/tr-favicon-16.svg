@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <title>Tidy Rides TR — small-size favicon</title>
+  <rect width="16" height="16" fill="#4A6CF7"/>
+  <g fill="#FF7A3D" shape-rendering="crispEdges">
+    <path d="M1 5H7V7H5V14H3V7H1Z"/>
+    <path d="M8 5H13V6H14V10H12L15 14H12L10 11V14H8ZM10 7V9H12V7Z" fill-rule="evenodd"/>
+  </g>
+  <path fill="#FFD855" d="M13 0L14 1L16 2L14 3L13 4L12 3L10 2L12 1Z"/>
+</svg>

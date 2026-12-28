@@ -3,6 +3,7 @@ import { createHash, createHmac, createECDH, randomBytes, randomUUID } from "nod
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createServer } from "node:http";
+import { Temporal } from "@js-temporal/polyfill";
 import { PGlite } from "@electric-sql/pglite";
 import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -34,6 +35,7 @@ const messages = [];
 const sessions = new Map();
 const intents = new Map();
 let smsAttempts = 0;
+let failInvitationEmail = false;
 const pushRequests = [];
 const vapid = generateVAPIDKeys();
 
@@ -45,8 +47,14 @@ const providers = createServer(async (request, response) => {
   let result;
   if (request.url === "/emails") {
     assert.equal(request.headers.authorization, "Bearer local_resend_key");
-    messages.push(JSON.parse(payload));
-    result = { id: randomUUID() };
+    const emailMessage = JSON.parse(payload);
+    if (failInvitationEmail && emailMessage.subject === "Welcome to Tidy Rides — set your password") {
+      response.statusCode = 503;
+      result = { error: "Fixture email failure" };
+    } else {
+      messages.push(emailMessage);
+      result = { id: randomUUID() };
+    }
   } else if (request.url === "/messages") {
     assert.equal(request.method, "POST");
     assert.equal(request.headers.authorization, "quo_fixture_key");
@@ -239,7 +247,12 @@ try {
   const installHtml = await (await fetch(base + "/employee/install")).text();
   assert.match(installHtml, /Install Tidy Rides/);
   assert.match(installHtml, /rel="manifest" href="\/employee-app\/manifest.webmanifest"/);
-  assert.match(installHtml, /apple-touch-icon.png/);
+  assert.match(installHtml, /apple-touch-icon\.png\?v=2/);
+  assert.match(installHtml, /favicon\.ico\?v=2/);
+  assert.match(installHtml, /name="theme-color" content="#4A6CF7"/i);
+  const appleIcon = Buffer.from(await (await fetch(base + "/employee-app/apple-touch-icon.png?v=2")).arrayBuffer());
+  assert.equal(appleIcon.readUInt32BE(16), 180);
+  assert.equal(appleIcon.readUInt32BE(20), 180);
   assert.doesNotMatch(await (await fetch(base + "/book")).text(), /employee-app\/manifest.webmanifest/);
   const manifestResponse = await fetch(base + "/employee-app/manifest.webmanifest");
   assert.equal(manifestResponse.status, 200);
@@ -247,9 +260,22 @@ try {
   assert.equal(manifest.scope, "/employee");
   assert.equal(manifest.start_url, "/employee/login");
   assert.equal(manifest.display, "standalone");
+  assert.equal(manifest.theme_color, "#4A6CF7");
+  assert.equal(manifest.background_color, "#FFF6F0");
+  assert.ok(manifest.icons.some((icon) => icon.purpose === "maskable" && icon.sizes === "512x512"));
+  const faviconResponse = await fetch(base + "/favicon.ico?v=2");
+  assert.equal(faviconResponse.status, 200);
+  const favicon = Buffer.from(await faviconResponse.arrayBuffer());
+  assert.equal(favicon.readUInt16LE(2), 1);
+  const faviconSizes = Array.from({ length: favicon.readUInt16LE(4) }, (_, i) => [favicon[6 + i * 16], favicon[7 + i * 16]]);
+  assert.deepEqual(faviconSizes, [[48, 48], [32, 32], [16, 16]]);
+  for (const route of ["/book", "/embed/book", "/pay-booking"]) {
+    assert.match(await (await fetch(base + route)).text(), /favicon\.ico\?v=2/, route);
+  }
   for (const icon of manifest.icons) {
     const iconResponse = await fetch(base + icon.src);
     assert.equal(iconResponse.status, 200);
+    assert.match(icon.src, /\?v=2$/);
     const image = Buffer.from(await iconResponse.arrayBuffer());
     const [width, height] = icon.sizes.split("x").map(Number);
     assert.equal(image.readUInt32BE(16), width);
@@ -265,6 +291,11 @@ try {
   assert.equal((await fetch(base + "/book")).headers.get("content-security-policy"), "frame-ancestors 'none'");
   const embedHtml = await embed.text();
   assert.match(embedHtml, /Select your items/);
+  assert.match(embedHtml, /tidy-rides-logo\.webp/);
+  assert.match(embedHtml, /Made for the Messy Years/);
+  for (const asset of ["/brand/tidy-rides-logo.webp", "/fonts/bagel-fat-one-latin.woff2", "/fonts/dm-sans-latin.woff2", "/fonts/fraunces-italic-latin.woff2"]) {
+    assert.equal((await fetch(base + asset)).status, 200, asset);
+  }
   assert.doesNotMatch(embedHtml, /pk_test_fixture/);
   assert.match(await (await fetch(base + "/book")).text(), /pk_test_fixture/);
 
@@ -420,6 +451,136 @@ try {
   await database.query("delete from appointment_windows where id=$1", [targetWindow]);
   console.log("Passed contractor contact, push access control, encrypted delivery, all assignment channels and duplicate prevention.");
 
+  // Initial contractor invitations use a dedicated, hashed single-use token.
+  const invitationEmail = "invited-contractor@example.test", invitePassword = "invitation-fixture-password";
+  const welcome = (email) => messages.filter((message) => message.subject === "Welcome to Tidy Rides — set your password" && message.to?.includes(email));
+  const inviteLink = (email) => welcome(email).at(-1).text.match(/https?:\/\/[^\s]+\/employee\/setup-password#token=[A-Za-z0-9_-]{43}/)[0];
+  const inviteToken = (email) => inviteLink(email).split("#token=")[1];
+  const addInvitation = { action: "employee", email: invitationEmail, displayName: "Jordan" };
+  await details(await post("/api/portal", addInvitation, employeeCookie), 401); // former contractor was deleted
+  failInvitationEmail = true;
+  const failedDelivery = await details(await post("/api/portal", addInvitation, adminCookie), 200);
+  assert.equal(failedDelivery.warning, true);
+  const { rows: [invited] } = await database.query("select id,password_hash from users where email=$1", [invitationEmail]);
+  assert.equal(invited.password_hash, null);
+  assert.equal(welcome(invitationEmail).length, 0);
+  failInvitationEmail = false;
+  const inviteAgain = { action: "employee-invite", employeeId: invited.id };
+  const fixtureEmployeeCookie = await auth(employee);
+  await details(await post("/api/portal", inviteAgain, fixtureEmployeeCookie), 403);
+  await details(await post("/api/portal", inviteAgain, adminCookie), 200);
+  const token1 = inviteToken(invitationEmail);
+  const { rows: [storedInvite] } = await database.query("select digest,created_at,expires_at from employee_invitations where employee_id=$1", [invited.id]);
+  assert.equal(storedInvite.digest, createHash("sha256").update(token1).digest("hex"));
+  assert.equal(new Date(storedInvite.expires_at).getTime() - new Date(storedInvite.created_at).getTime(), 48 * 60 * 60 * 1000);
+  await details(await post("/api/portal", addInvitation, adminCookie), 200);
+  assert.equal(welcome(invitationEmail).length, 1);
+  await details(await post("/api/portal", inviteAgain, adminCookie), 429);
+  const setup = (token, password = invitePassword, confirmPassword = password) =>
+    post("/api/employee/setup-password", { token, password, confirmPassword });
+  await database.query("update employee_invitations set expires_at=now()-interval '1 minute',created_at=now()-interval '2 minutes' where employee_id=$1", [invited.id]);
+  await details(await setup(token1), 409);
+  await details(await post("/api/portal", inviteAgain, adminCookie), 200);
+  const token2 = inviteToken(invitationEmail);
+  assert.notEqual(token2, token1);
+  await details(await setup(token1), 409);
+  await details(await setup(token2, invitePassword, "mismatch"), 422);
+  await details(await setup(token2, "short"), 400);
+  // A contractor email change invalidates an outstanding invite.
+  const newInvitationEmail = "invited-updated@example.test";
+  await details(await post("/api/portal", { action: "employee-contact", employeeId: invited.id, email: newInvitationEmail }, adminCookie), 200);
+  await details(await setup(token2), 409);
+  await details(await post("/api/portal", inviteAgain, adminCookie), 200);
+  const token3 = inviteToken(newInvitationEmail);
+  await details(await post("/api/portal", { action: "employee-state", employeeId: invited.id, active: false }, adminCookie), 200);
+  await details(await setup(token3), 409);
+  await details(await post("/api/portal", inviteAgain, adminCookie), 404);
+  await details(await post("/api/portal", { action: "employee-state", employeeId: invited.id, active: true }, adminCookie), 200);
+  await details(await post("/api/portal", inviteAgain, adminCookie), 200);
+  const token4 = inviteToken(newInvitationEmail);
+  const race = await Promise.all([setup(token4), setup(token4)]);
+  assert.deepEqual(race.map((response) => response.status).sort(), [200, 409]);
+  const { rows: [initialized] } = await database.query("select password_hash,email_verified_at from users where id=$1", [invited.id]);
+  assert.match(initialized.password_hash, /^[a-f0-9]{32}:[a-f0-9]{128}$/);
+  assert.ok(initialized.email_verified_at);
+  await details(await post("/api/portal", inviteAgain, adminCookie), 409);
+  await details(await setup(token4), 409);
+  const { rows: [inviteCount] } = await database.query("select count(*)::integer as count from employee_invitations where employee_id=$1", [invited.id]);
+  assert.equal(inviteCount.count, 0);
+  // Existing invitation cannot overwrite a password assigned by the administrator.
+  const manualEmail = "manual-password-invite@example.test";
+  await details(await post("/api/portal", { action: "employee", email: manualEmail }, adminCookie), 200);
+  const { rows: [manualEmployee] } = await database.query("select id from users where email=$1", [manualEmail]);
+  const manualToken = inviteToken(manualEmail);
+  await details(await post("/api/portal", { action: "employee-password", employeeId: manualEmployee.id, password: invitePassword }, adminCookie), 200);
+  await details(await setup(manualToken), 409);
+  await database.query("delete from users where id in ($1,$2)", [invited.id, manualEmployee.id]);
+  console.log("Passed contractor invitation delivery failure, admin resend, token hash, expiry, email change, deactivation, single use and password reset protection.");
+
+  // Recurring scheduling and date-specific exceptions use the real assignment and calendar queries.
+  const recurringId = randomUUID(), recurringEmail = "recurring@example.test", recurringWindow = randomUUID();
+  const zone = "America/Los_Angeles";
+  const nowDate = Temporal.Now.plainDateISO(zone);
+  // Saturday overnight crossing the next US spring daylight-saving transition.
+  const springSaturday = (year) => {
+    const march = Temporal.PlainDate.from({ year, month: 3, day: 1 });
+    return march.add({ days: (7 - march.dayOfWeek) % 7 + 6 });
+  };
+  const currentSpring = springSaturday(nowDate.year);
+  const scheduleDay = Temporal.PlainDate.compare(currentSpring, nowDate.add({ days: 7 })) > 0 ? currentSpring : springSaturday(nowDate.year + 1);
+  const followingDay = scheduleDay.add({ days: 1 });
+  const instant = (date, time) => date.toPlainDateTime(time).toZonedDateTime(zone).toInstant().toString();
+  const pickup = instant(scheduleDay, "17:30"), dropoff = instant(followingDay, "09:30");
+  await database.query("insert into users (id,email,role) values ($1,$2,'employee')", [recurringId, recurringEmail]);
+  await database.query("insert into contractor_zips (employee_id,zip) values ($1,'92626')", [recurringId]);
+  await database.query("insert into appointment_windows (id,zip,service_id,starts_at,ends_at,capacity) values ($1,'92626',$2,$3,$4,1)",
+    [recurringWindow, seedService.id, pickup, dropoff]);
+  const recurringCookie = await auth(recurringId), otherEmployeeCookie = await auth(employee);
+  const schedule = { action: "weekly-availability", rules: [{ weekday: scheduleDay.dayOfWeek, startMinute: 1020, endMinute: 2040 }] };
+  await details(await post("/api/portal", { ...schedule, employeeId: recurringId }, otherEmployeeCookie), 403);
+  await details(await post("/api/portal", { ...schedule, rules: [{ weekday: 8, startMinute: 1020, endMinute: 2040 }] }, recurringCookie), 400);
+  await details(await post("/api/portal", schedule, recurringCookie), 200);
+  const recurringBooking = await details(await book({ ...pricingBooking(1, 9000), windowId: recurringWindow, paymentMethod: "cash", checkoutMode: undefined }), 201);
+  const assignRecurring = { action: "assign", bookingId: recurringBooking.id, employeeId: recurringId };
+  const vacation = { action: "availability-exception", kind: "unavailable", startsOn: followingDay.toString(), endsOn: followingDay.add({ days: 2 }).toString() };
+  await details(await post("/api/portal", vacation, recurringCookie), 200);
+  await details(await post("/api/portal", vacation, recurringCookie), 409);
+  await details(await post("/api/portal", assignRecurring, adminCookie), 409);
+  const { rows: [vacationRow] } = await database.query("select id from availability_exceptions where employee_id=$1", [recurringId]);
+  const removeVacation = { action: "remove-availability-exception", id: vacationRow.id };
+  await details(await post("/api/portal", removeVacation, otherEmployeeCookie), 404);
+  await details(await post("/api/portal", { ...removeVacation, employeeId: recurringId }, adminCookie), 200);
+  const modified = { action: "availability-exception", kind: "modified", startsOn: scheduleDay.toString(), endsOn: scheduleDay.toString(), startMinute: 1080, endMinute: 2040 };
+  await details(await post("/api/portal", modified, recurringCookie), 200);
+  await details(await post("/api/portal", assignRecurring, adminCookie), 409);
+  const { rows: [modifiedRow] } = await database.query("select id from availability_exceptions where employee_id=$1", [recurringId]);
+  await details(await post("/api/portal", { ...modified, id: modifiedRow.id, startMinute: 960, employeeId: recurringId }, adminCookie), 200);
+  await details(await post("/api/portal", assignRecurring, adminCookie), 200);
+  await details(await post("/api/portal", vacation, recurringCookie), 409);
+  await details(await post("/api/portal", { ...modified, id: modifiedRow.id }, recurringCookie), 409);
+  await details(await post("/api/portal", { action: "remove-availability-exception", id: modifiedRow.id }, recurringCookie), 200);
+  await details(await post("/api/portal", { ...schedule, rules: [] }, recurringCookie), 409);
+  // Protected pending reservations must retain coverage, too.
+  await database.query("update bookings set status='awaiting_payment' where id=$1", [recurringBooking.id]);
+  await details(await post("/api/portal", vacation, recurringCookie), 409);
+  const calendarMonth = scheduleDay.toString().slice(0, 7);
+  const recurringEmployeePage = await fetch(base + "/employee?month=" + calendarMonth, { headers: { cookie: recurringCookie } });
+  assert.equal(recurringEmployeePage.status, 200);
+  const recurringHtml = await recurringEmployeePage.text();
+  assert.match(recurringHtml, /Weekly availability/);
+  assert.match(recurringHtml, /Availability exceptions/);
+  const recurringAdminPage = await fetch(base + "/admin?module=schedule&contractor=" + recurringId + "&month=" + calendarMonth, { headers: { cookie: adminCookie } });
+  assert.equal(recurringAdminPage.status, 200);
+  assert.match(await recurringAdminPage.text(), /recurring@example.test · Weekly/);
+  const filteredWindows = await fetch(base + "/admin?module=windows&contractor=" + recurringId + "&month=" + calendarMonth, { headers: { cookie: adminCookie } });
+  assert.equal(filteredWindows.status, 200);
+  assert.match(await filteredWindows.text(), new RegExp(recurringWindow));
+  await database.query("delete from notifications where booking_id=$1", [recurringBooking.id]);
+  await database.query("delete from bookings where id=$1", [recurringBooking.id]);
+  await database.query("delete from appointment_windows where id=$1", [recurringWindow]);
+  await database.query("delete from users where id=$1", [recurringId]);
+  console.log("Passed recurring overnight schedules, exceptions, full booking coverage, ownership, pending holds and calendar filtering.");
+
   // Admin-created drafts must reserve capacity without charging or notifying.
   const manualWindow = randomUUID();
   await database.query("insert into appointment_windows (id,zip,service_id,starts_at,ends_at,capacity) values ($1,'92626',$2,$3,$4,1)", [manualWindow, seedService.id, day(22), day(23)]);
@@ -549,6 +710,27 @@ try {
   await database.query("update catalog set price=4000 where id=$1", [service]);
   const pricingPage = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true });
   await pricingPage.goto(base + "/embed/book");
+  async function assertBookingBrand(page) {
+    const logo = page.getByRole("img", { name: "Tidy Rides — For the Messy Years" });
+    await logo.waitFor();
+    await page.evaluate(async () => { await document.fonts.ready; });
+    assert.ok(await logo.evaluate((img) => img.complete && img.naturalWidth > 0));
+    const brand = await page.locator(".booking-branded").evaluate((element) => ({
+      background: getComputedStyle(element).backgroundColor,
+      bodyFont: getComputedStyle(element).fontFamily,
+      titleFont: getComputedStyle(element.querySelector("h1")).fontFamily,
+      headingLoaded: document.fonts.check('400 36px "Bagel Fat One"'),
+      bodyLoaded: document.fonts.check('400 15px "DM Sans"'),
+      accentLoaded: document.fonts.check('italic 500 22px "Fraunces Accent"'),
+      overflow: document.documentElement.scrollWidth > window.innerWidth,
+    }));
+    assert.equal(brand.background, "rgb(255, 246, 240)");
+    assert.match(brand.bodyFont, /DM Sans/);
+    assert.match(brand.titleFont, /Bagel Fat One/);
+    assert.ok(brand.headingLoaded && brand.bodyLoaded && brand.accentLoaded);
+    assert.equal(brand.overflow, false);
+  }
+  await assertBookingBrand(pricingPage);
   const addSeat = pricingPage.getByRole("button", { name: "Add one Car Seat", exact: true });
   await addSeat.click();
   await addSeat.click();
@@ -703,6 +885,7 @@ try {
   const inlinePage = await browser.newPage();
   await stripeFixture(inlinePage);
   await inlinePage.goto(base + "/book");
+  await assertBookingBrand(inlinePage);
   // The card field is mounted before any booking details are entered or saved.
   await inlinePage.getByLabel("Fixture card number").waitFor();
   await inlinePage.getByLabel("Fixture card number").fill("fixture");
@@ -756,11 +939,31 @@ try {
   const pwaPage = await staff.context.newPage();
   await pwaPage.setViewportSize({ width: 390, height: 844 });
   await pwaPage.goto(base + "/employee");
+  await pwaPage.getByText("Edit weekly schedule · 0 days", { exact: true }).click();
+  await pwaPage.getByRole("checkbox", { name: "Monday available" }).check();
+  await pwaPage.getByRole("checkbox", { name: "Tuesday available" }).check();
+  await pwaPage.getByLabel("Monday start time").fill("18:00");
+  await pwaPage.getByRole("button", { name: "Copy first available day’s hours to enabled days" }).click();
+  assert.equal(await pwaPage.getByLabel("Tuesday start time").inputValue(), "18:00");
+  await pwaPage.getByRole("button", { name: "Save weekly schedule" }).click();
+  await pwaPage.getByText("Edit weekly schedule · 2 days", { exact: true }).waitFor();
+  await pwaPage.getByRole("checkbox", { name: "Monday available" }).uncheck();
+  await pwaPage.getByRole("checkbox", { name: "Tuesday available" }).uncheck();
+  await pwaPage.getByRole("button", { name: "Save weekly schedule" }).click();
+  await pwaPage.getByText("Edit weekly schedule · 0 days", { exact: true }).waitFor();
+  await pwaPage.getByText("Add an exception", { exact: true }).click();
+  await pwaPage.getByLabel("First day off").fill(scheduleDay.toString());
+  await pwaPage.getByLabel("Last day off (inclusive)").fill(followingDay.toString());
+  await pwaPage.getByRole("button", { name: "Add exception", exact: true }).click();
+  const vacationSummary = pwaPage.getByText("Day off / vacation · " + scheduleDay.toString() + " – " + followingDay.toString(), { exact: true });
+  await vacationSummary.click();
+  await pwaPage.getByRole("button", { name: "Remove exception", exact: true }).click();
+  await vacationSummary.waitFor({ state: "hidden" });
   const menuButton = pwaPage.getByRole("button", { name: "Open employee menu" });
   await menuButton.click();
   const drawer = pwaPage.getByRole("dialog");
   const navigation = drawer.getByRole("navigation", { name: "Employee modules" });
-  for (const name of ["Availability", "Service ZIP Codes", "Assigned Jobs", "Notifications"]) {
+  for (const name of ["Availability", "Service ZIP Codes", "Assigned Jobs", "Notifications", "Profile Settings"]) {
     await navigation.getByRole("link", { name, exact: true }).waitFor();
   }
   await pwaPage.keyboard.press("Escape");
@@ -769,8 +972,12 @@ try {
   await navigation.getByRole("link", { name: "Notifications", exact: true }).click();
   await pwaPage.getByRole("heading", { name: "Notifications", exact: true }).waitFor();
   await drawer.waitFor({ state: "hidden" });
-  await pwaPage.getByRole("link", { name: "My profile", exact: true }).click();
-  await pwaPage.getByRole("heading", { name: "My profile", exact: true }).waitFor();
+  assert.equal(await pwaPage.getByRole("banner").getByRole("link", { name: "My profile", exact: true }).count(), 0);
+  assert.equal(await pwaPage.getByRole("banner").getByRole("link", { name: "Profile Settings", exact: true }).count(), 0);
+  await menuButton.click();
+  await navigation.getByRole("link", { name: "Profile Settings", exact: true }).click();
+  await pwaPage.getByRole("heading", { name: "Profile Settings", exact: true }).waitFor();
+  await drawer.waitFor({ state: "hidden" });
   assert.equal(await pwaPage.getByLabel("Account email").getAttribute("readonly"), "");
   await pwaPage.getByLabel("Customer-facing name").fill("Taylor");
   await pwaPage.getByLabel("Phone number (optional)").fill("(555) 123-4567");
@@ -959,6 +1166,21 @@ try {
   await operator.page.getByLabel("Filter by contractor").selectOption(calendarContractor);
   await operator.page.getByRole("button", { name: "Apply filters" }).click();
   await operator.page.locator("table summary").filter({ hasText: calendarEmail }).first().waitFor();
+  await operator.page.getByText("Edit weekly schedule · 0 days", { exact: true }).click();
+  await operator.page.getByRole("checkbox", { name: "Friday available" }).check();
+  await operator.page.getByRole("button", { name: "Save weekly schedule" }).click();
+  await operator.page.getByText("Edit weekly schedule · 1 day", { exact: true }).waitFor();
+  await operator.page.getByRole("checkbox", { name: "Friday available" }).uncheck();
+  await operator.page.getByRole("button", { name: "Save weekly schedule" }).click();
+  await operator.page.getByText("Edit weekly schedule · 0 days", { exact: true }).waitFor();
+  await operator.page.getByText("Add an exception", { exact: true }).click();
+  await operator.page.getByLabel("Exception type").selectOption("modified");
+  await operator.page.getByLabel("Date", { exact: true }).fill(scheduleDay.toString());
+  await operator.page.getByRole("button", { name: "Add exception", exact: true }).click();
+  const adminException = operator.page.getByText("Modified hours · " + scheduleDay.toString(), { exact: true });
+  await adminException.click();
+  await operator.page.getByRole("button", { name: "Remove exception", exact: true }).click();
+  await adminException.waitFor({ state: "hidden" });
   await operator.page.getByRole("link", { name: "Appointment windows" }).click();
   await operator.page.getByRole("heading", { name: "Appointment windows", exact: true }).waitFor();
   await operator.page.getByLabel("Month", { exact: true }).fill(fixtureMonth);
@@ -1128,6 +1350,30 @@ try {
   await operate(operator.context, passwordAction);
   assert.equal((await staff.context.request.get(base + "/api/portal")).status(), 401);
 
+  const onboardingEmail = "onboarding-browser@example.test";
+  await operator.page.goto(base + "/admin?module=contractors");
+  await operator.page.getByLabel("Contractor email", { exact: true }).fill(onboardingEmail);
+  await operator.page.getByRole("button", { name: "Add contractor", exact: true }).click();
+  await operator.page.getByText("Password setup email sent.", { exact: true }).waitFor();
+  const onboardingContext = await browser.newContext();
+  const onboardingPage = await onboardingContext.newPage();
+  await onboardingPage.goto(inviteLink(onboardingEmail));
+  await onboardingPage.getByLabel("New password", { exact: true }).fill(invitePassword);
+  await onboardingPage.getByLabel("Confirm password", { exact: true }).fill(invitePassword);
+  assert.equal(new URL(onboardingPage.url()).hash, "");
+  await onboardingPage.getByRole("button", { name: "Set password", exact: true }).click();
+  await onboardingPage.waitForURL(base + "/employee/login?password=setup");
+  await onboardingPage.getByLabel("Employee email").fill(onboardingEmail);
+  await onboardingPage.getByLabel("Password", { exact: true }).fill(invitePassword);
+  await onboardingPage.getByRole("button", { name: "Sign in", exact: true }).click();
+  await onboardingPage.getByRole("heading", { name: "Availability", exact: true }).waitFor();
+  await onboardingPage.getByRole("link", { name: "Profile Settings", exact: true }).click();
+  await onboardingPage.getByLabel("Account email").waitFor();
+  assert.equal(await onboardingPage.getByLabel("Account email").inputValue(), onboardingEmail);
+  await onboardingContext.close();
+  await database.query("delete from users where email=$1", [onboardingEmail]);
+  console.log("Passed admin add contractor, invitation email, direct password setup and employee password login.");
+
   const contractor = await browser.newContext();
   const employeeLogin = await contractor.newPage();
   const tryPassword = async () => {
@@ -1145,8 +1391,8 @@ try {
   await operate(operator.context, { action: "employee-state", employeeId: employee, active: true });
   await tryPassword();
   await employeeLogin.getByRole("heading", { name: "Availability", exact: true }).waitFor();
-  await employeeLogin.getByRole("link", { name: "My profile", exact: true }).click();
-  await employeeLogin.getByRole("heading", { name: "My profile", exact: true }).waitFor();
+  await employeeLogin.getByRole("link", { name: "Profile Settings", exact: true }).click();
+  await employeeLogin.getByRole("heading", { name: "Profile Settings", exact: true }).waitFor();
   await employeeLogin.getByRole("button", { name: "Sign out" }).click();
   await employeeLogin.waitForURL(base + "/employee/login");
   assert.equal((await contractor.request.get(base + "/api/portal")).status(), 401);
@@ -1157,7 +1403,7 @@ try {
   await operate(contractor, { action: "employee-contact", employeeId: employee, email: "unauthorized@example.test" }, 403);
   await operate(contractor, { action: "my-password", currentPassword: "wrong", password: updatedPassword, confirmPassword: updatedPassword }, 403);
   await operate(contractor, { action: "my-password", currentPassword: password, password: updatedPassword, confirmPassword: "does-not-match" }, 422);
-  await employeeLogin.getByRole("link", { name: "My profile", exact: true }).click();
+  await employeeLogin.getByRole("link", { name: "Profile Settings", exact: true }).click();
   await employeeLogin.getByLabel("Current password").fill(password);
   await employeeLogin.getByLabel("New password", { exact: true }).fill(updatedPassword);
   await employeeLogin.getByLabel("Confirm new password").fill(updatedPassword);
@@ -1219,6 +1465,29 @@ try {
     try { ready = (await fetch(base + "/book")).ok; } catch { await wait(200); }
   }
   assert.ok(ready, "Staffed Next.js did not start");
+  const recurringFuture = Temporal.Now.plainDateISO(zone).add({ days: 60 });
+  const recurringEnd = recurringFuture.add({ days: 1 });
+  const futureWindow = randomUUID();
+  await database.query("insert into appointment_windows (id,zip,service_id,starts_at,ends_at,capacity) values ($1,'00000',$2,$3,$4,1)",
+    [futureWindow, service, instant(recurringFuture, "17:30"), instant(recurringEnd, "09:30")]);
+  await operate(contractor, { action: "add-contractor-zips", zips: "00502" });
+  await operate(operator.context, { action: "weekly-availability", employeeId: employee,
+    rules: [{ weekday: recurringFuture.dayOfWeek, startMinute: 1020, endMinute: 2040 }] });
+  assert.ok((await lookup("00502")).windows.some(({ id }) => id === futureWindow));
+  await operate(contractor, { action: "availability-exception", kind: "unavailable", startsOn: recurringEnd.toString(), endsOn: recurringEnd.toString() });
+  assert.ok(!(await lookup("00502")).windows.some(({ id }) => id === futureWindow));
+  const recurringRequest = { ...card, requestId: randomUUID(), paymentMethod: "cash", zip: "00502", windowId: futureWindow };
+  await details(await book(recurringRequest), 409);
+  const { rows: [blockout] } = await database.query("select id from availability_exceptions where employee_id=$1 and starts_on=$2", [employee, recurringEnd.toString()]);
+  await operate(contractor, { action: "remove-availability-exception", id: blockout.id });
+  const autoRecurring = await details(await book({ ...recurringRequest, requestId: randomUUID() }), 201);
+  const { rows: [autoAssigned] } = await database.query("select employee_id from bookings where id=$1", [autoRecurring.id]);
+  assert.equal(autoAssigned.employee_id, employee);
+  await operate(contractor, { action: "weekly-availability", rules: [] }, 409);
+  await operate(operator.context, { action: "cancel", bookingId: autoRecurring.id, reason: "Fixture completed" });
+  await operate(contractor, { action: "weekly-availability", rules: [] });
+  console.log("Passed staffed public availability, overnight auto-assignment, blackout, and booked-slot protection.");
+
   const { rows: [sharedWindow] } = await database.query("select id from appointment_windows where zip='00000' and starts_at=$1",
     [priorityStart]);
   assert.deepEqual(await lookup("96813"), { covered: false, windows: [] });
