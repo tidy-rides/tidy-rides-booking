@@ -81,7 +81,7 @@ export async function listWindows({ zip, serviceId }: z.infer<typeof coverageQue
         select count(*) from ${bookings}
         where ${bookings.windowId} = ${appointmentWindows.id} and ${bookings.status} <> 'cancelled'
       )`,
-    )).orderBy(asc(appointmentWindows.startsAt)).limit(100);
+    )).orderBy(asc(appointmentWindows.startsAt)).limit(2000);
   return { covered: true, windows };
 }
 

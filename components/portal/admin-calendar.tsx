@@ -8,6 +8,7 @@ import { pickupAndDeliveryService } from "@/lib/booking/fulfillment";
 import { staffCapacityEnabled } from "@/lib/booking/staffing";
 import { getDb } from "@/lib/db";
 import { availabilityCovers, calendarAvailability, calendarBlackouts } from "@/lib/booking/availability";
+import { DailyCalendar } from "./daily-calendar";
 import { RecurringAvailability } from "./recurring-availability";
 import { appointmentWindows, catalog, serviceAreas, users } from "@/lib/db/schema";
 import { OperationForm } from "./form";
@@ -114,7 +115,7 @@ export async function AdminSchedule({ module, query }: { module: ScheduleModule;
       </form>
       {contractor && !isShifts && <p className="mb-3 text-sm text-muted">Showing windows fully covered by {contractor.email}’s shifts. Existing assignments may affect availability.</p>}
       {!events.length && <p className="mb-3 text-sm text-muted">{isShifts ? "No shifts in this calendar view." : "No Pickup & Delivery windows in this calendar view."}</p>}
-      <MonthCalendar calendar={calendar} events={events} />
+      {isShifts && contractor?.active ? <DailyCalendar calendar={calendar} employeeId={contractor.id} admin /> : <MonthCalendar calendar={calendar} events={events} />}
     </section>
   </div>;
 }

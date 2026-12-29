@@ -198,7 +198,7 @@ async function Requests() {
 }
 
 async function Contractors() {
-  const staff = await getStaff();
+  const [staff, assignments] = await Promise.all([getStaff(), getDb().select().from(contractorZips).orderBy(asc(contractorZips.zip))]);
   return <Panel id="contractors" title="Manage contractors">
     <p className="mb-4 text-sm text-muted">Priority 1 is highest. Contractors without a priority are considered after ranked contractors.</p>
     <h3 className="mb-3 font-semibold">Add contractor</h3>
@@ -224,6 +224,24 @@ async function Contractors() {
                 <Input name="phone" label="Contractor phone number" type="tel" autoComplete="tel" defaultValue={employee.phone ?? ""} maxLength={32} />
                 <label className="flex gap-2 text-sm"><input type="checkbox" name="smsConsent" defaultChecked={employee.smsConsent} /> Contractor agreed to receive assignment SMS notifications</label>
               </OperationForm>
+              <section className="my-4 rounded-lg border border-edge p-3">
+                <h4 className="mb-2 font-semibold">Service ZIP codes</h4>
+                <OperationForm operation="add-contractor-zips" label="Add ZIP codes">
+                  <input type="hidden" name="employeeId" value={employee.id} />
+                  <label className="grid gap-1 text-sm font-medium">ZIP codes to add
+                    <textarea name="zips" rows={2} maxLength={1500} required placeholder="92626, 92627" className="rounded-lg border border-edge p-2" />
+                  </label>
+                </OperationForm>
+                <ul className="mt-3 grid gap-2 sm:grid-cols-2" aria-label={"Manage ZIP codes for " + employee.email}>
+                  {assignments.filter((entry) => entry.employeeId === employee.id).map(({ zip }) => <li key={zip} className="rounded-lg border border-edge p-2">
+                    <p className="text-sm font-semibold">{zip}</p>
+                    <OperationForm operation="remove-contractor-zip" label={"Remove " + zip}>
+                      <input type="hidden" name="employeeId" value={employee.id} />
+                      <input type="hidden" name="zip" value={zip} />
+                    </OperationForm>
+                  </li>)}
+                </ul>
+              </section>
               <OperationForm operation="employee-settings" label="Save priority and share" className="mt-3">
                 <input type="hidden" name="employeeId" value={employee.id} />
                 <div className="grid gap-3 sm:grid-cols-2">

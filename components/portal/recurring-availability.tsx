@@ -24,7 +24,7 @@ export async function RecurringAvailability({ employeeId, today, zone, admin = f
       </details>
     </Panel>
     <Panel title="Availability exceptions">
-      <p className="mb-4 text-sm text-muted">Add days off, vacations or different hours. Add one-off extra availability from the calendar.</p>
+      <p className="mb-4 text-sm text-muted">Add days off, vacations or different hours. For individual days, select a date in the calendar. Saved daily hours override this recurring schedule and exceptions.</p>
       <details className="rounded-xl border border-edge p-3">
         <summary className="cursor-pointer font-semibold">Add an exception</summary>
         <div className="mt-4"><ExceptionEditor key={employeeId} today={today} employeeId={target} /></div>

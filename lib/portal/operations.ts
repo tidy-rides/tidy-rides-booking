@@ -9,11 +9,12 @@ import { getDb } from "@/lib/db";
 import { appointmentWindows, bookings, catalog, catalogItemExtras, serviceAreas, users } from "@/lib/db/schema";
 import { maxTip } from "@/lib/booking/price";
 import { jobSteps, pickupPhotoMaxBytes, pickupPhotoStep } from "@/lib/booking/progress";
-import { changes, contractorZips, pickupPhotos, shifts, employeePushSubscriptions, weeklyAvailability, availabilityExceptions } from "@/lib/db/operations";
+import { changes, contractorZips, pickupPhotos, shifts, employeePushSubscriptions, weeklyAvailability, availabilityExceptions, dailyAvailability } from "@/lib/db/operations";
 import { dispatchBookingNotifications, queueContractorAssignment, queueNotification, queueCustomerProgress, queueCustomerReminders, queueCustomerConfirmation } from "@/lib/integrations/notifications";
 import { cancelAdminDraftPayment, DraftPaymentError, stripeClient } from "@/lib/integrations/payments";
 import { allUsZipsEnabled, customerZip, nationwideWindowZip, windowMatchesZip } from "@/lib/booking/coverage";
 import { staffCapacityEnabled, staffForWindow } from "@/lib/booking/staffing";
+import { hourlyWindow, hoursFromMask, maskFromHours } from "@/lib/booking/daily-schedule";
 import { availabilityCovers } from "@/lib/booking/availability";
 import { nextCleaning } from "@/lib/booking/recurrence";
 import { appOrigin } from "@/lib/integrations/providers";
@@ -79,10 +80,13 @@ const schemas = z.discriminatedUnion("action", [
   z.object({ action: z.literal("my-password"), currentPassword: z.string().max(256).default(""), password: z.string().min(14).max(256), confirmPassword: z.string().max(256) }),
   z.object({ action: z.literal("employee-password"), employeeId: uuid, password: z.string().min(14).max(256) }),
   z.object({ action: z.literal("employee-state"), employeeId: uuid, active: z.boolean() }),
-  z.object({ action: z.literal("add-contractor-zips"), zips: z.string().trim().min(1).max(1500)
+  z.object({ action: z.literal("add-contractor-zips"), employeeId: uuid, zips: z.string().trim().min(1).max(1500)
     .transform((value) => [...new Set(value.split(/[\s,]+/).filter(Boolean))]).pipe(z.array(zip).min(1).max(250)) }),
-  z.object({ action: z.literal("remove-contractor-zip"), zip }),
+  z.object({ action: z.literal("remove-contractor-zip"), employeeId: uuid, zip }),
   z.object({ action: z.literal("employee-settings"), employeeId: uuid, priority: optionalPriority, share: optionalShare }),
+  z.object({ action: z.literal("daily-availability"), ...scheduleOwner, day: calendarDate,
+    hours: z.array(z.number().int().min(7).max(20)).max(14).refine((values) => new Set(values).size === values.length),
+    maxBookings: z.coerce.number().int().min(1).max(2) }),
   z.object({ action: z.literal("weekly-availability"), ...scheduleOwner, rules: z.array(weeklyRule).max(7)
     .refine((rules) => new Set(rules.map((rule) => rule.weekday)).size === rules.length) }),
   z.object({ action: z.literal("availability-exception"), ...scheduleOwner, id: uuid.optional(),
@@ -109,11 +113,11 @@ export class PortalError extends Error {
 }
 
 type User = typeof users.$inferSelect;
-const adminActions = new Set(["catalog", "item-extras", "window", "window-settings", "employee", "employee-invite", "employee-contact", "employee-password", "employee-state", "employee-settings", "shift", "remove-shift", "assign", "cash-received", "cancel-draft", "management-link", "cancel", "refund", "decision"]);
+const adminActions = new Set(["catalog", "item-extras", "window", "window-settings", "employee", "employee-invite", "employee-contact", "employee-password", "employee-state", "employee-settings", "shift", "remove-shift", "assign", "cash-received", "cancel-draft", "management-link", "cancel", "refund", "decision", "add-contractor-zips", "remove-contractor-zip"]);
 
-const employeeActions = new Set(["my-notifications", "my-password", "update-shift", "add-availability", "withdraw-shift", "progress", "add-contractor-zips", "remove-contractor-zip"]);
+const employeeActions = new Set(["my-notifications", "my-password", "update-shift", "add-availability", "withdraw-shift", "progress"]);
 
-const scheduleActions = new Set(["weekly-availability", "availability-exception", "remove-availability-exception"]);
+const scheduleActions = new Set(["daily-availability", "weekly-availability", "availability-exception", "remove-availability-exception"]);
 
 function ownedBy(user: User) {
   return or(eq(bookings.customerId, user.id), user.emailVerifiedAt
@@ -129,6 +133,38 @@ export function portalBookings(user: User, limit = 50, offset = 0) {
 }
 
 type Transaction = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
+// Publish hourly windows for explicit daily schedules. Do not reopen admin-closed
+// windows or create overlapping windows; other contractors can share the same slot.
+async function publishDailyWindows(db: Transaction, employeeId: string, day: string, mask: number) {
+  if (!staffCapacityEnabled() || !mask) return;
+  const zone = process.env.BOOKING_TIME_ZONE || "UTC";
+  const [service] = await db.select({ id: catalog.id }).from(catalog).where(and(eq(catalog.kind, "service"),
+    eq(catalog.active, true), pickupAndDeliveryService)).orderBy(asc(catalog.sortOrder), asc(catalog.id)).limit(1);
+  if (!service) return;
+  const coverage = await db.select({ zip: contractorZips.zip }).from(contractorZips)
+    .where(eq(contractorZips.employeeId, employeeId));
+  if (!coverage.length) return;
+  let zips: string[];
+  if (allUsZipsEnabled()) {
+    await db.insert(serviceAreas).values({ zip: nationwideWindowZip }).onConflictDoNothing();
+    const [area] = await db.select().from(serviceAreas).where(and(eq(serviceAreas.zip, nationwideWindowZip), eq(serviceAreas.active, true)));
+    zips = area ? [nationwideWindowZip] : [];
+  } else {
+    zips = (await db.select({ zip: serviceAreas.zip }).from(serviceAreas).where(and(eq(serviceAreas.active, true),
+      inArray(serviceAreas.zip, coverage.map(({ zip }) => zip))))).map(({ zip }) => zip);
+  }
+  for (const zip of zips) {
+    for (const hour of hoursFromMask(mask)) {
+      const range = hourlyWindow(day, hour, zone);
+      if (range.startsAt <= new Date()) continue;
+      const [existing] = await db.select({ id: appointmentWindows.id }).from(appointmentWindows).where(and(
+        eq(appointmentWindows.zip, zip), eq(appointmentWindows.serviceId, service.id),
+        lt(appointmentWindows.startsAt, range.endsAt), gt(appointmentWindows.endsAt, range.startsAt))).limit(1);
+      if (!existing) await db.insert(appointmentWindows).values({ ...range, zip, serviceId: service.id, capacity: 1 });
+    }
+  }
+}
+
 async function protectAssignedJobs(db: Transaction, employeeId: string) {
   const [job] = await db.select({ id: bookings.id }).from(bookings)
     .innerJoin(appointmentWindows, eq(appointmentWindows.id, bookings.windowId)).where(and(
@@ -310,17 +346,24 @@ export async function applyOperation(user: User, raw: unknown) {
         break;
       }
       case "add-contractor-zips":
-        await db.insert(contractorZips).values(input.zips.map((zip) => ({ employeeId: user.id, zip }))).onConflictDoNothing();
-        break;
       case "remove-contractor-zip": {
-        const [job] = await db.select({ id: bookings.id }).from(bookings)
-          .innerJoin(appointmentWindows, eq(appointmentWindows.id, bookings.windowId)).where(and(
-            eq(bookings.employeeId, user.id), gt(appointmentWindows.endsAt, new Date()),
-            inArray(bookings.status, ["awaiting_payment", "confirmed", "in_progress"]),
-            eq(sql`coalesce(${bookings.serviceZip}, ${appointmentWindows.zip})`, input.zip),
-          )).limit(1);
-        if (job) throw new PortalError("You have an upcoming job in this ZIP code. Ask an admin to reassign it first.");
-        await db.delete(contractorZips).where(and(eq(contractorZips.employeeId, user.id), eq(contractorZips.zip, input.zip)));
+        const [employee] = await db.select({ id: users.id }).from(users).where(and(eq(users.id, input.employeeId), eq(users.role, "employee")));
+        if (!employee) throw new PortalError("Contractor was not found.", 404);
+        if (input.action === "add-contractor-zips") {
+          await db.insert(contractorZips).values(input.zips.map((zip) => ({ employeeId: employee.id, zip }))).onConflictDoNothing();
+          const today = Temporal.Now.plainDateISO(process.env.BOOKING_TIME_ZONE || "UTC").toString();
+          const daily = await db.select().from(dailyAvailability).where(and(eq(dailyAvailability.employeeId, employee.id), gte(dailyAvailability.day, today)));
+          for (const entry of daily) await publishDailyWindows(db, employee.id, entry.day, entry.hourMask);
+        } else {
+          const [job] = await db.select({ id: bookings.id }).from(bookings)
+            .innerJoin(appointmentWindows, eq(appointmentWindows.id, bookings.windowId)).where(and(
+              eq(bookings.employeeId, employee.id), gt(appointmentWindows.endsAt, new Date()),
+              inArray(bookings.status, ["awaiting_payment", "confirmed", "in_progress"]),
+              eq(sql`coalesce(${bookings.serviceZip}, ${appointmentWindows.zip})`, input.zip),
+            )).limit(1);
+          if (job) throw new PortalError("This contractor has an upcoming job in this ZIP code. Reassign it first.");
+          await db.delete(contractorZips).where(and(eq(contractorZips.employeeId, employee.id), eq(contractorZips.zip, input.zip)));
+        }
         break;
       }
       case "employee-settings": {
@@ -362,6 +405,27 @@ export async function applyOperation(user: User, raw: unknown) {
           await db.delete(sessions).where(eq(sessions.userId, employee.id));
           await db.delete(employeePushSubscriptions).where(eq(employeePushSubscriptions.employeeId, employee.id));
         }
+        break;
+      }
+      case "daily-availability": {
+        const employeeId = user.role === "employee" ? user.id : input.employeeId;
+        if (!employeeId) throw new PortalError("Choose a contractor.", 400);
+        const zone = process.env.BOOKING_TIME_ZONE || "UTC";
+        if (input.day < Temporal.Now.plainDateISO(zone).toString()) throw new PortalError("Choose today or a future date.", 422);
+        const [employee] = await db.select({ id: users.id }).from(users).where(and(eq(users.id, employeeId), eq(users.role, "employee"), eq(users.active, true)));
+        if (!employee) throw new PortalError("Choose an active contractor.", 404);
+        const dayStart = new Date(Temporal.PlainDate.from(input.day).toZonedDateTime(zone).epochMilliseconds);
+        const dayEnd = new Date(Temporal.PlainDate.from(input.day).add({ days: 1 }).toZonedDateTime(zone).epochMilliseconds);
+        const [{ occupied }] = await db.select({ occupied: count() }).from(bookings)
+          .innerJoin(appointmentWindows, eq(bookings.windowId, appointmentWindows.id)).where(and(
+            eq(bookings.employeeId, employeeId), ne(bookings.status, "cancelled"),
+            gte(appointmentWindows.startsAt, dayStart), lt(appointmentWindows.startsAt, dayEnd)));
+        if (occupied > input.maxBookings) throw new PortalError("The daily limit cannot be lower than the number of existing bookings.");
+        const hourMask = maskFromHours(input.hours);
+        await db.insert(dailyAvailability).values({ employeeId, day: input.day, hourMask, maxBookings: input.maxBookings })
+          .onConflictDoUpdate({ target: [dailyAvailability.employeeId, dailyAvailability.day], set: { hourMask, maxBookings: input.maxBookings } });
+        await protectAssignedJobs(db, employeeId);
+        await publishDailyWindows(db, employeeId, input.day, hourMask);
         break;
       }
       case "weekly-availability":

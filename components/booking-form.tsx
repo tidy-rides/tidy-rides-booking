@@ -366,7 +366,7 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
       <Section title="Pickup date and time">
         <p>We will confirm your return date after pickup.</p>
         <p role="status">{checking ? "Checking appointment availability…" : selectionKey === checkedKey && covered ? availability : "Check availability with your ZIP code to see dates."}</p>
-        <BookingCalendar key={selectionKey} days={availableDays} value={day} onChange={(value) => { setDay(value); setWindow(""); }} />
+        <BookingCalendar key={selectionKey} days={availableDays} timeZone={config.timeZone} enabled={covered && selectionKey === checkedKey} value={day} onChange={(value) => { setDay(value); setWindow(""); }} />
         {day && <div className="booking-date-times">
           <p>Select time</p>
           <div className="booking-choices" role="group" aria-label="Appointment window">
@@ -392,7 +392,7 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
               onBlur={field.type === "tel" ? (event) => { event.currentTarget.value = normalizePhoneNumber(event.currentTarget.value); } : undefined} />
           </label>)}
         </div>
-        {smsAvailable && <label className="booking-check"><input type="checkbox" name="sms" /> {admin ? "Customer has consented to receive booking updates by SMS." : "Send booking updates by SMS. (Recommended; if unchecked, booking updates will be sent by email only.)"} US numbers automatically use +1; include a country code for other countries. Message frequency varies; message and data rates may apply. Reply STOP to opt out or HELP for help.</label>}
+        {smsAvailable && <label className="booking-check"><input type="checkbox" name="sms" defaultChecked={!admin} /> {admin ? "Customer has consented to receive booking updates by SMS." : "Send booking updates by SMS. (Recommended; if unchecked, booking updates will be sent by email only.)"} US numbers automatically use +1; include a country code for other countries. Message frequency varies; message and data rates may apply. Reply STOP to opt out or HELP for help.</label>}
         <div className="booking-address">
           <label>Pickup and delivery address<input name="address" required maxLength={500} autoComplete="street-address" placeholder="Type address" className="booking-input" /></label>
           <label>Apt / Suite<input name="apartment" maxLength={80} autoComplete="address-line2" placeholder="#" className="booking-input" /></label>

@@ -34,6 +34,7 @@ export async function submitOperation(_: { message: string; ok?: boolean }, form
         input.tipPresets = input.tipPresetsMajor.trim() ? input.tipPresetsMajor.split(",").map((value) => parseMoney(value.trim())) : [];
       }
     }
+    if (input.action === "daily-availability") input.hours = form.getAll("hours").map(Number);
     if (input.action === "weekly-availability") {
       try { input.rules = JSON.parse(String(input.rules)); }
       catch { throw new PortalError("Invalid weekly schedule.", 400); }

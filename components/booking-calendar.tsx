@@ -7,13 +7,20 @@ const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const monthLabel = new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
 const dayLabel = new Intl.DateTimeFormat("en-US", { dateStyle: "full", timeZone: "UTC" });
 
-export function BookingCalendar({ days, value, onChange }: {
-  days: string[]; value: string; onChange: (value: string) => void;
+export function BookingCalendar({ days, value, onChange, timeZone, enabled }: {
+  days: string[]; timeZone: string; enabled: boolean; value: string; onChange: (value: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [viewMonth, setViewMonth] = useState("");
-  const months = [...new Set(days.map((day) => day.slice(0, 7)))];
-  const month = months.includes(viewMonth) ? viewMonth : months[0];
+  const today = new Intl.DateTimeFormat("sv-SE", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+  const current = new Date(today.slice(0, 7) + "-01T00:00:00Z");
+  const last = new Date(Date.UTC(current.getUTCFullYear(), current.getUTCMonth() + 1, 1));
+  const lastAvailable = [...days].sort().at(-1);
+  const end = lastAvailable && lastAvailable.slice(0, 7) > last.toISOString().slice(0, 7)
+    ? new Date(lastAvailable.slice(0, 7) + "-01T00:00:00Z") : last;
+  const months: string[] = [];
+  for (const date = new Date(current); date <= end; date.setUTCMonth(date.getUTCMonth() + 1)) months.push(date.toISOString().slice(0, 7));
+  const month = months.includes(viewMonth) ? viewMonth : (value || [...days].sort()[0] || today).slice(0, 7);
   const index = months.indexOf(month);
   const first = month ? new Date(month + "-01T00:00:00Z") : null;
   const count = first ? new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate() : 0;
@@ -26,7 +33,7 @@ export function BookingCalendar({ days, value, onChange }: {
   }}>
     <span id="booking-date-label">Select date</span>
     <button id="booking-date-trigger" type="button" className="booking-input booking-date-trigger" aria-labelledby="booking-date-label booking-date-value"
-      aria-expanded={open && Boolean(first)} aria-controls="booking-date-calendar" disabled={!days.length} onClick={() => setOpen(!open)}>
+      aria-expanded={open && Boolean(first)} aria-controls="booking-date-calendar" disabled={!enabled} onClick={() => setOpen(!open)}>
       <span id="booking-date-value">{value ? dayLabel.format(new Date(value + "T00:00:00Z")) : "Select a date"}</span>
       <BookingIcon kind="calendar" size={22} />
     </button>
@@ -36,6 +43,7 @@ export function BookingCalendar({ days, value, onChange }: {
         <strong aria-live="polite">{monthLabel.format(first)}</strong>
         <button type="button" aria-label="Next month" disabled={index >= months.length - 1} onClick={() => setViewMonth(months[index + 1])}>›</button>
       </div>
+      {!days.some((day) => day.startsWith(month)) && <p className="text-sm">No appointments available this month.</p>}
       <div className="booking-calendar-grid">
         {weekdays.map((weekday) => <span key={weekday}>{weekday}</span>)}
         {Array.from({ length: first.getUTCDay() }, (_, day) => <span key={"blank-" + day} />)}
