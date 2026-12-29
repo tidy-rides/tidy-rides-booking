@@ -799,7 +799,7 @@ try {
           };
         },
         async confirmPayment(options) {
-          if (options.elements.amount !== 7575 || !options.clientSecret.startsWith("pi_fixture_secret_")) {
+          if (options.elements.amount !== 8625 || !options.clientSecret.startsWith("pi_fixture_secret_")) {
             return { error: { message: "Wrong payment amount or intent" } };
           }
           return { paymentIntent: { status: "succeeded" } };
