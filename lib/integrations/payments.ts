@@ -128,7 +128,7 @@ export async function resolveAdminDraftIntent(tx: Transaction, booking: typeof b
   return intent;
 }
 
-export async function startAdminDraftPayment(token: string) {
+export async function startAdminDraftPayment(token: string, termsVersion: string, termsUrl: string) {
   if (!paymentMethods().card || !stripePublishableKey()) throw new DraftPaymentError("Card payments are unavailable.", 503);
   const digest = managementDigest(token);
   const db = getDb();
@@ -136,6 +136,7 @@ export async function startAdminDraftPayment(token: string) {
     const [booking] = await tx.select().from(bookings).where(eq(bookings.managementDigest, digest)).for("update");
     if (!booking?.adminCreated || booking.paymentMethod !== "card") throw new DraftPaymentError("Invalid payment link.", 404);
     if (booking.status !== "awaiting_payment") throw new DraftPaymentError("This booking is no longer awaiting payment.");
+    if (!booking.termsVersion || booking.termsVersion !== termsVersion || booking.termsUrl !== termsUrl) throw new DraftPaymentError("The booking terms have changed or are no longer available. Contact Tidy Rides.");
     const [window] = await tx.select().from(appointmentWindows).where(eq(appointmentWindows.id, booking.windowId));
     if (window.startsAt <= new Date()) throw new DraftPaymentError("The appointment time has passed. Contact Tidy Rides.");
     await tx.update(bookings).set({ termsAcceptedAt: booking.termsAcceptedAt ?? new Date(), adminPaymentStartedAt: booking.adminPaymentStartedAt ?? new Date() }).where(eq(bookings.id, booking.id));

@@ -124,6 +124,7 @@ async function Jobs({ user, page }: { user: NonNullable<Awaited<ReturnType<typeo
         const assigned = staff.find(({ id }) => id === booking.employeeId);
         const selected = options.some(({ id }) => id === booking.employeeId) ? booking.employeeId! : "";
         return <BookingCard key={booking.id} booking={booking} window={window} showContact showPayment>
+        <p className="text-sm text-muted">Terms: {booking.termsAcceptedAt ? <>Accepted {booking.termsAcceptedAt.toISOString().replace("T", " ").replace("Z", " UTC")} · <a href={booking.termsUrl} target="_blank" rel="noopener noreferrer" className="underline">{booking.termsVersion ?? "Historical version not recorded"}</a></> : "Not yet accepted"}</p>
         {booking.adminCreated && booking.status === "awaiting_payment" && <p className="text-sm font-medium">Draft · Timeslot reserved until payment or cancellation.</p>}
         {origin && managementLinkActive(window.endsAt) && <details className="rounded-lg border border-edge p-3">
           <summary className="cursor-pointer text-sm font-medium">Private customer links</summary>

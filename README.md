@@ -36,3 +36,10 @@ Set ADMIN_PASSWORD_EMAIL to a provisioned admin address and ADMIN_PASSWORD_HASH 
 ## Employee app (PWA)
 
 Share `/employee/install` with contractors; `#android` and `#ios` link to the respective installation instructions. Android Chrome can show an install prompt when available; on iPhone/iPad use Safari's Share → Add to Home Screen (enable Open as Web App when offered). Installation requires HTTPS or a localhost development environment. No app store release is needed. The installed app starts at the employee login and uses the existing role protections and camera/photo inputs. It requires a network connection for account and job operations; its scoped service worker displays an offline notice, never caches customer or employee records and never queues writes. Existing email-link sign-in remains available as a browser flow; employee password sign-in stays inside the installed app.
+
+
+### Updating legal documents
+- The built-in `/booking-terms/v2` and `/booking-terms/v1` are historical, immutable versions. Do not edit either in place.
+- Publish approved new terms at a new permanent versioned URL on the marketing website, then configure `BOOKING_TERMS_URL` and `BOOKING_TERMS_VERSION` to that exact document (for example, a version ending in `/terms/v3/` and version `v3`). Keep older URLs live for records. External terms and the Privacy Policy open in a new tab; the built-in terms open in a modal.
+- Set `BOOKING_PRIVACY_URL` to the published approved policy. Booking records store the server-side acceptance timestamp, URL and version; customer payment links retain the draft's original terms. Pre-existing unknown versions remain null rather than being guessed.
+- Run the new Drizzle migration against the intended database before deploying code. The admin bookings page shows acceptance date/time (UTC) and the recorded version.

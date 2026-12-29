@@ -121,6 +121,7 @@ export const bookings = pgTable("bookings", {
   stripeSessionId: text("stripe_session_id").unique(),
   stripePaymentIntent: text("stripe_payment_intent").unique(),
   termsUrl: text("terms_url").notNull(),
+  termsVersion: text("terms_version"),
   smsConsent: boolean("sms_consent").notNull(),
   status: bookingStatus().notNull().default("confirmed"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
