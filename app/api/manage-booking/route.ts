@@ -1,3 +1,4 @@
+import { dropoffAt } from "@/lib/booking/appointment-times";
 import { desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/lib/db";
@@ -26,14 +27,14 @@ export async function POST(request: Request) {
     const [row] = await db.select({ booking: bookings, window: appointmentWindows }).from(bookings)
       .innerJoin(appointmentWindows, eq(bookings.windowId, appointmentWindows.id))
       .where(eq(bookings.managementDigest, managementDigest(data.token)));
-    if (!row || !managementLinkActive(row.window.endsAt)) return response({ error: "This booking link is invalid or has expired." }, 404);
+    if (!row || !managementLinkActive(dropoffAt(row.window.startsAt))) return response({ error: "This booking link is invalid or has expired." }, 404);
     const { booking, window } = row;
     const requests = await db.select({ status: changes.status, windowId: changes.windowId, createdAt: changes.createdAt }).from(changes)
       .where(eq(changes.bookingId, booking.id)).orderBy(desc(changes.createdAt)).limit(10);
     const canChange = booking.status === "confirmed" && window.startsAt > new Date() && !requests.some((item) => item.status === "pending");
     const alternatives = canChange ? (await listWindows({ zip: booking.serviceZip ?? window.zip, serviceId: window.serviceId })).windows.filter((item) => item.id !== window.id) : [];
     // Deliberately omit contact, address, payment, employee, and other account information.
-    return response({ reference: booking.id, status: booking.status, pickup: window.startsAt, dropoff: window.endsAt,
+    return response({ reference: booking.id, status: booking.status, pickup: window.startsAt, dropoff: dropoffAt(window.startsAt),
       timeZone: process.env.BOOKING_TIME_ZONE || "UTC", canChange, alternatives, requests });
   } catch (error) {
     return response({ error: error instanceof PortalError ? error.message : "Unable to load or change the booking. Try again." }, error instanceof PortalError ? error.status : 500);

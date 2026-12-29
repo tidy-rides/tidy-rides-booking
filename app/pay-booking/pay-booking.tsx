@@ -57,7 +57,7 @@ export function PayBooking() {
     {busy && !quote && <p>Loading booking…</p>}
     {quote && <section className="grid gap-5 rounded-xl border border-edge bg-white p-6">
       <div><p className="text-sm text-muted">Booking total</p><h2 className="text-3xl font-semibold">{amount}</h2></div>
-      <dl className="grid gap-3 sm:grid-cols-2"><div><dt className="text-sm text-muted">Pick-up</dt><dd>{format(quote.pickup)}</dd></div><div><dt className="text-sm text-muted">Drop-off by</dt><dd>{format(quote.dropoff)}</dd></div></dl>
+      <dl className="grid gap-3 sm:grid-cols-2"><div><dt className="text-sm text-muted">Pick-up</dt><dd>{format(quote.pickup)}</dd></div><div><dt className="text-sm text-muted">Drop-off</dt><dd>{format(quote.dropoff)}</dd></div></dl>
       {submitted || ["confirmed", "in_progress", "completed"].includes(quote.status) ? <p role="status">{submitted ? "Payment submitted. Your booking is confirmed once Stripe verifies your payment." : "Your booking is confirmed. Thank you!"}</p>
       : !quote.canPay ? <p>This booking is no longer available for payment. Please contact Tidy Rides.</p>
       : secret && stripe ? <Elements stripe={stripe} options={{ clientSecret: secret, appearance: bookingStripeAppearance }}><CardForm amount={amount} onComplete={() => { setSubmitted(true); void requestPayment(token, "start").catch(() => undefined); }} /></Elements>

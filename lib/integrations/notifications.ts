@@ -1,3 +1,4 @@
+import { dropoffAt, appointmentScheduleLabel } from "@/lib/booking/appointment-times";
 import { and, asc, eq, gt, isNull, isNotNull, lte, or } from "drizzle-orm";
 import { getDb } from "@/lib/db";
 import { isSmsPhoneNumber } from "@/lib/booking/phone";
@@ -57,14 +58,14 @@ export async function queueCustomerConfirmation(tx: Transaction, booking: typeof
   const origin = appOrigin();
   const token = await ensureBookingLink(tx, booking);
   const link = origin ? origin + "/manage-booking#" + token : undefined;
-  await queueCustomerMessage(tx, booking, "confirmed", confirmationMessage(window.startsAt, window.endsAt, link));
+  await queueCustomerMessage(tx, booking, "confirmed", confirmationMessage(window.startsAt, dropoffAt(window.startsAt), link));
   await queueCustomerReminders(tx, booking);
 }
 export async function queueCustomerProgress(tx: Transaction, booking: typeof bookings.$inferSelect, step: number) {
   if (![1, 3, 6, 7].includes(step)) return;
   const window = await appointment(tx, booking);
   const name = await contractorName(tx, booking.employeeId);
-  const message = progressMessage(step, name, window.endsAt, new Date());
+  const message = progressMessage(step, name, dropoffAt(window.startsAt), new Date());
   if (message) await queueCustomerMessage(tx, booking, "job-step/" + step, message);
   if (step === 7 && booking.completedAt)
     await queueCustomerMessage(tx, booking, "review_request", reviewMessage(), reviewAfternoon(booking.completedAt));
@@ -80,7 +81,8 @@ export async function queueContractorAssignment(tx: Transaction, booking: typeof
   ));
   if (!employee) return false;
   const subject = "New Tidy Rides assignment";
-  const body = "You have an assigned Tidy Rides booking. View your job details: " + origin + "/employee?module=jobs";
+  const window = await appointment(tx, booking);
+  const body = "You have an assigned Tidy Rides booking.\n\n" + appointmentScheduleLabel(window.startsAt) + "\n\nView your job details: " + origin + "/employee?module=jobs";
   const event = "contractor-assigned/" + booking.assignmentVersion;
   const common = { bookingId: booking.id, contractorId: employee.id, assignmentVersion: booking.assignmentVersion, subject, body };
   const rows: (typeof notifications.$inferInsert)[] = [];
@@ -142,9 +144,12 @@ export async function deliverNotifications(bookingId?: string, audience: "all" |
         const suppress = async () => db.update(notifications).set({ failedAt: new Date(), leaseUntil: null }).where(lease);
         if (!current || (job.channel === "sms" && (!current.booking.smsConsent || current.booking.phone !== job.recipient)) ||
             (job.channel === "email" && current.booking.email !== job.recipient)) { await suppress(); continue; }
-        if (job.event === "confirmed" && current.booking.scheduleVersion > 0 && job.attempts === 1) {
+        if (job.event === "confirmed" && job.attempts === 1) {
           const link = job.body.match(/https?:\/\/[^\s]+\/manage-booking#[A-Za-z0-9_-]{43}/)?.[0];
-          if (link) message = confirmationMessage(current.window.startsAt, current.window.endsAt, link);
+          message = confirmationMessage(current.window.startsAt, dropoffAt(current.window.startsAt), link);
+        }
+        if (job.event === "job-step/3" && job.attempts === 1) {
+          message = progressMessage(3, null, dropoffAt(current.window.startsAt), new Date()) ?? message;
         }
         if (job.event.startsWith("reminder/")) {
           const [, kind, version] = job.event.split("/");

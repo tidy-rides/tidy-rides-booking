@@ -8,6 +8,7 @@ import { pickupAndDeliveryService } from "@/lib/booking/fulfillment";
 import { staffCapacityEnabled } from "@/lib/booking/staffing";
 import { getDb } from "@/lib/db";
 import { availabilityCovers, calendarAvailability, calendarBlackouts } from "@/lib/booking/availability";
+import { DailyCalendar } from "./daily-calendar";
 import { RecurringAvailability } from "./recurring-availability";
 import { appointmentWindows, catalog, serviceAreas, users } from "@/lib/db/schema";
 import { OperationForm } from "./form";
@@ -80,6 +81,7 @@ export async function AdminSchedule({ module, query }: { module: ScheduleModule;
           </Select><DateFields />
         </OperationForm> : <p className="text-sm text-muted">Add an active contractor before scheduling a shift.</p>
         : primaryService && (nationwide || activeAreas.length > 0) ? <OperationForm operation="window" label="Publish window">
+          <p className="text-sm text-muted">Start is the customer pickup time. End is the internal pickup slot boundary; drop-off is always 9 AM the next day.</p>
           <input type="hidden" name="serviceId" value={primaryService.id} />
           <div className="grid gap-3 sm:grid-cols-2">
             <Select name="zip" label="ZIP coverage" required>
@@ -114,7 +116,7 @@ export async function AdminSchedule({ module, query }: { module: ScheduleModule;
       </form>
       {contractor && !isShifts && <p className="mb-3 text-sm text-muted">Showing windows fully covered by {contractor.email}’s shifts. Existing assignments may affect availability.</p>}
       {!events.length && <p className="mb-3 text-sm text-muted">{isShifts ? "No shifts in this calendar view." : "No Pickup & Delivery windows in this calendar view."}</p>}
-      <MonthCalendar calendar={calendar} events={events} />
+      {isShifts && contractor?.active ? <DailyCalendar calendar={calendar} employeeId={contractor.id} admin /> : <MonthCalendar calendar={calendar} events={events} />}
     </section>
   </div>;
 }

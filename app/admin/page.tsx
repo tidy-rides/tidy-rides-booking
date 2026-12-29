@@ -1,3 +1,4 @@
+import { dropoffAt, appointmentTimeLabel } from "@/lib/booking/appointment-times";
 import Link from "next/link";
 import { bookingConfig } from "@/lib/booking/config";
 import { staffCapacityEnabled } from "@/lib/booking/staffing";
@@ -19,7 +20,7 @@ import "@/components/booking.css";
 import { portalBookings } from "@/lib/portal/operations";
 import { BookingCard } from "@/components/portal/booking";
 import { OperationForm } from "@/components/portal/form";
-import { DateFields, Input, Panel, Pagination, Select, Toggle, pageNumber, rangeLabel } from "@/components/portal/shared";
+import { DateFields, Input, Panel, Pagination, Select, Toggle, pageNumber } from "@/components/portal/shared";
 
 import { ZipCoverageLookup } from "@/components/portal/zip-coverage-lookup";
 import { PayoutReport } from "@/components/portal/payout-report";
@@ -125,7 +126,7 @@ async function Jobs({ user, page }: { user: NonNullable<Awaited<ReturnType<typeo
         const selected = options.some(({ id }) => id === booking.employeeId) ? booking.employeeId! : "";
         return <BookingCard key={booking.id} booking={booking} window={window} showContact showPayment>
         {booking.adminCreated && booking.status === "awaiting_payment" && <p className="text-sm font-medium">Draft · Timeslot reserved until payment or cancellation.</p>}
-        {origin && managementLinkActive(window.endsAt) && <details className="rounded-lg border border-edge p-3">
+        {origin && managementLinkActive(dropoffAt(window.startsAt)) && <details className="rounded-lg border border-edge p-3">
           <summary className="cursor-pointer text-sm font-medium">Private customer links</summary>
           <div className="mt-3 grid gap-4">
             {byBooking.has(booking.id) ? <>
@@ -183,7 +184,7 @@ async function Requests() {
         return <article key={change.id} className="grid gap-2 border-t border-edge py-4 first:border-t-0">
           <h3 className="font-semibold">{booking.name} · {change.windowId ? "Reschedule" : "Cancellation"}</h3>
           <p className="text-sm">{change.reason}</p>
-          {target && <p className="text-sm">Requested {rangeLabel(target.startsAt, target.endsAt)}</p>}
+          {target && <p className="text-sm">Requested pickup: {appointmentTimeLabel(target.startsAt)} · Drop-off: {appointmentTimeLabel(dropoffAt(target.startsAt))}</p>}
           <p className="text-sm text-muted">Reference {booking.id}</p>
           {!change.windowId && booking.paymentStatus === "paid" && <p className="text-sm">Review any applicable refund after cancellation.</p>}
           <OperationForm operation="decision" label="Save decision">
@@ -198,7 +199,7 @@ async function Requests() {
 }
 
 async function Contractors() {
-  const staff = await getStaff();
+  const [staff, assignments] = await Promise.all([getStaff(), getDb().select().from(contractorZips).orderBy(asc(contractorZips.zip))]);
   return <Panel id="contractors" title="Manage contractors">
     <p className="mb-4 text-sm text-muted">Priority 1 is highest. Contractors without a priority are considered after ranked contractors.</p>
     <h3 className="mb-3 font-semibold">Add contractor</h3>
@@ -224,6 +225,24 @@ async function Contractors() {
                 <Input name="phone" label="Contractor phone number" type="tel" autoComplete="tel" defaultValue={employee.phone ?? ""} maxLength={32} />
                 <label className="flex gap-2 text-sm"><input type="checkbox" name="smsConsent" defaultChecked={employee.smsConsent} /> Contractor agreed to receive assignment SMS notifications</label>
               </OperationForm>
+              <section className="my-4 rounded-lg border border-edge p-3">
+                <h4 className="mb-2 font-semibold">Service ZIP codes</h4>
+                <OperationForm operation="add-contractor-zips" label="Add ZIP codes">
+                  <input type="hidden" name="employeeId" value={employee.id} />
+                  <label className="grid gap-1 text-sm font-medium">ZIP codes to add
+                    <textarea name="zips" rows={2} maxLength={1500} required placeholder="92626, 92627" className="rounded-lg border border-edge p-2" />
+                  </label>
+                </OperationForm>
+                <ul className="mt-3 grid gap-2 sm:grid-cols-2" aria-label={"Manage ZIP codes for " + employee.email}>
+                  {assignments.filter((entry) => entry.employeeId === employee.id).map(({ zip }) => <li key={zip} className="rounded-lg border border-edge p-2">
+                    <p className="text-sm font-semibold">{zip}</p>
+                    <OperationForm operation="remove-contractor-zip" label={"Remove " + zip}>
+                      <input type="hidden" name="employeeId" value={employee.id} />
+                      <input type="hidden" name="zip" value={zip} />
+                    </OperationForm>
+                  </li>)}
+                </ul>
+              </section>
               <OperationForm operation="employee-settings" label="Save priority and share" className="mt-3">
                 <input type="hidden" name="employeeId" value={employee.id} />
                 <div className="grid gap-3 sm:grid-cols-2">

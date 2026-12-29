@@ -52,7 +52,7 @@ export function ManageBooking() {
       <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-xl font-semibold">Appointment details</h2><span className="rounded-full bg-cream px-3 py-1 text-sm font-medium">{status(booking.status)}</span></div>
       <dl className="grid gap-4 sm:grid-cols-2">
         <div><dt className="text-sm text-muted">Pick-up</dt><dd className="font-medium">{format(booking.pickup)}</dd></div>
-        <div><dt className="text-sm text-muted">Drop-off by</dt><dd className="font-medium">{format(booking.dropoff)}</dd></div>
+        <div><dt className="text-sm text-muted">Drop-off</dt><dd className="font-medium">{format(booking.dropoff)}</dd></div>
       </dl>
       <p className="break-all text-xs text-muted">Reference: {booking.reference}</p>
       <p className="text-xs text-muted">Keep this private booking link secure. Anyone with the link can submit a change request.</p>
@@ -69,7 +69,7 @@ export function ManageBooking() {
         {mode === "reschedule" && <label className="grid gap-1 text-sm font-medium">New appointment
           <select value={target} onChange={(event) => setTarget(event.target.value)} required className="rounded-lg border border-edge p-2">
             <option value="">Select an available time</option>
-            {booking.alternatives.map((item) => <option key={item.id} value={item.id}>{format(item.startsAt)} – {format(item.endsAt)}</option>)}
+            {booking.alternatives.map((item) => <option key={item.id} value={item.id}>{format(item.startsAt)}</option>)}
           </select>
         </label>}
         <label className="grid gap-1 text-sm font-medium">Reason
