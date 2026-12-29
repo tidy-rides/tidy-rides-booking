@@ -15,7 +15,7 @@ import { bookingStripeAppearance } from "@/lib/integrations/stripe-appearance";
 
 type Catalog = readonly (typeof catalogTable.$inferSelect)[];
 type ItemUnit = { extras: string[]; makeModel: string };
-type Window = { id: string; startsAt: string; endsAt: string };
+type Window = { id: string; startsAt: string; dropoff: string };
 const publicTipPercentages = [0, 15, 20] as const;
 const itemIcons: Record<string, string> = {
   "Infant Car Seat": "seat", "Convertible Car Seat": "seat", "Booster Seat": "seat",
@@ -152,8 +152,8 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
     hour: "numeric", minute: "2-digit", timeZoneName: "short",
   });
   const time = new Intl.DateTimeFormat("en-US", { timeZone: config.timeZone, hour: "numeric", minute: "2-digit" });
-  const labelTime = (window: Window) => time.format(new Date(window.startsAt)) + " – " + time.format(new Date(window.endsAt));
-  const labelWindow = (window: Window) => date.formatRange(new Date(window.startsAt), new Date(window.endsAt));
+  const labelTime = (window: Window) => time.format(new Date(window.startsAt));
+  const labelWindow = (window: Window) => date.format(new Date(window.startsAt));
 
   async function checkAvailability() {
     setChecking(true);
@@ -260,7 +260,7 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
 
   if (adminResult) return <section className="grid gap-4 rounded-xl border border-edge bg-white p-6">
     <h2 className="text-xl font-semibold">{adminResult.status === "confirmed" ? "Booking confirmed" : "Draft saved — appointment reserved"}</h2>
-    <p>{selectedWindow && labelWindow(selectedWindow)} · {formatPrice(total)}</p>
+    <p>{selectedWindow && <>Pickup: {labelWindow(selectedWindow)} · Drop-off: {date.format(new Date(selectedWindow.dropoff))} · </>}{formatPrice(total)}</p>
     <p className="break-all text-sm">Reference: {adminResult.id}</p>
     {adminResult.paymentUrl && <PrivateLink url={adminResult.paymentUrl} label="Customer payment link" />}
     <PrivateLink url={adminResult.managementUrl} label="Customer reschedule / cancel link" />
@@ -278,7 +278,7 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
 
   if (reference && !paymentIntentSecret && !paymentSubmitted) return <section className="rounded-xl border border-edge bg-white p-6" role="status">
     <h2 className="text-xl font-semibold">Your booking is confirmed</h2>
-    <p className="mt-2">{selectedWindow && labelWindow(selectedWindow)}</p>
+    {selectedWindow && <div className="mt-2"><p>Pickup: {labelWindow(selectedWindow)}</p><p>Drop-off: {date.format(new Date(selectedWindow.dropoff))}</p></div>}
     <p>Booking reference <strong className="break-all">{reference}</strong></p>
     <p>{paymentMethod === "cash" ? "Cash due on pickup" : "Total paid"} <strong>{formatPrice(total)}</strong></p>
   </section>;
@@ -364,11 +364,11 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
         </div>}
       </Section>
       <Section title="Pickup date and time">
-        <p>We will confirm your return date after pickup.</p>
+        <p>Your cleaned items will be dropped off at 9:00 AM the next day.{selectedWindow && <> Scheduled drop-off: {date.format(new Date(selectedWindow.dropoff))}.</>}</p>
         <p role="status">{checking ? "Checking appointment availability…" : selectionKey === checkedKey && covered ? availability : "Check availability with your ZIP code to see dates."}</p>
         <BookingCalendar key={selectionKey} days={availableDays} timeZone={config.timeZone} enabled={covered && selectionKey === checkedKey} value={day} onChange={(value) => { setDay(value); setWindow(""); }} />
         {day && <div className="booking-date-times">
-          <p>Select time</p>
+          <p>Select pickup time</p>
           <div className="booking-choices" role="group" aria-label="Appointment window">
             {visibleWindows.filter((window) => dateKey(window) === day).map((window) => (
               <button type="button" key={window.id} className="booking-choice booking-time" aria-pressed={windowId === window.id}

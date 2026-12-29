@@ -81,6 +81,7 @@ export async function AdminSchedule({ module, query }: { module: ScheduleModule;
           </Select><DateFields />
         </OperationForm> : <p className="text-sm text-muted">Add an active contractor before scheduling a shift.</p>
         : primaryService && (nationwide || activeAreas.length > 0) ? <OperationForm operation="window" label="Publish window">
+          <p className="text-sm text-muted">Start is the customer pickup time. End is the internal pickup slot boundary; drop-off is always 9 AM the next day.</p>
           <input type="hidden" name="serviceId" value={primaryService.id} />
           <div className="grid gap-3 sm:grid-cols-2">
             <Select name="zip" label="ZIP coverage" required>

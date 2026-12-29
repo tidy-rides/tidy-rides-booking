@@ -1,3 +1,4 @@
+import { dropoffAt, appointmentTimeLabel } from "@/lib/booking/appointment-times";
 import Link from "next/link";
 import { bookingConfig } from "@/lib/booking/config";
 import { staffCapacityEnabled } from "@/lib/booking/staffing";
@@ -19,7 +20,7 @@ import "@/components/booking.css";
 import { portalBookings } from "@/lib/portal/operations";
 import { BookingCard } from "@/components/portal/booking";
 import { OperationForm } from "@/components/portal/form";
-import { DateFields, Input, Panel, Pagination, Select, Toggle, pageNumber, rangeLabel } from "@/components/portal/shared";
+import { DateFields, Input, Panel, Pagination, Select, Toggle, pageNumber } from "@/components/portal/shared";
 
 import { ZipCoverageLookup } from "@/components/portal/zip-coverage-lookup";
 import { PayoutReport } from "@/components/portal/payout-report";
@@ -125,7 +126,7 @@ async function Jobs({ user, page }: { user: NonNullable<Awaited<ReturnType<typeo
         const selected = options.some(({ id }) => id === booking.employeeId) ? booking.employeeId! : "";
         return <BookingCard key={booking.id} booking={booking} window={window} showContact showPayment>
         {booking.adminCreated && booking.status === "awaiting_payment" && <p className="text-sm font-medium">Draft · Timeslot reserved until payment or cancellation.</p>}
-        {origin && managementLinkActive(window.endsAt) && <details className="rounded-lg border border-edge p-3">
+        {origin && managementLinkActive(dropoffAt(window.startsAt)) && <details className="rounded-lg border border-edge p-3">
           <summary className="cursor-pointer text-sm font-medium">Private customer links</summary>
           <div className="mt-3 grid gap-4">
             {byBooking.has(booking.id) ? <>
@@ -183,7 +184,7 @@ async function Requests() {
         return <article key={change.id} className="grid gap-2 border-t border-edge py-4 first:border-t-0">
           <h3 className="font-semibold">{booking.name} · {change.windowId ? "Reschedule" : "Cancellation"}</h3>
           <p className="text-sm">{change.reason}</p>
-          {target && <p className="text-sm">Requested {rangeLabel(target.startsAt, target.endsAt)}</p>}
+          {target && <p className="text-sm">Requested pickup: {appointmentTimeLabel(target.startsAt)} · Drop-off: {appointmentTimeLabel(dropoffAt(target.startsAt))}</p>}
           <p className="text-sm text-muted">Reference {booking.id}</p>
           {!change.windowId && booking.paymentStatus === "paid" && <p className="text-sm">Review any applicable refund after cancellation.</p>}
           <OperationForm operation="decision" label="Save decision">

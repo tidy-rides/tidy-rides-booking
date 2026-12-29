@@ -1,3 +1,4 @@
+import { dropoffAt } from "@/lib/booking/appointment-times";
 import { createHash } from "node:crypto";
 import { and, asc, count, eq, gt, inArray, isNotNull, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -82,7 +83,7 @@ export async function listWindows({ zip, serviceId }: z.infer<typeof coverageQue
         where ${bookings.windowId} = ${appointmentWindows.id} and ${bookings.status} <> 'cancelled'
       )`,
     )).orderBy(asc(appointmentWindows.startsAt)).limit(2000);
-  return { covered: true, windows };
+  return { covered: true, windows: windows.map((window) => ({ ...window, dropoff: dropoffAt(window.startsAt) })) };
 }
 
 export async function reserve(input: z.infer<typeof bookingInput> | z.infer<typeof adminBookingInput>, admin?: { actorId: string; offlinePaid: boolean }) {

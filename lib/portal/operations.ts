@@ -1,3 +1,4 @@
+import { dropoffAt, appointmentScheduleLabel } from "@/lib/booking/appointment-times";
 import { and, asc, count, desc, eq, gt, gte, inArray, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { Temporal } from "@js-temporal/polyfill";
@@ -202,7 +203,7 @@ export async function requestBookingLinkChange(token: string, raw: ChangeInput) 
     const [booking] = await tx.select().from(bookings).where(eq(bookings.managementDigest, managementDigest(token))).for("update");
     if (!booking) throw new PortalError("This link is invalid or has expired.", 404);
     const [window] = await tx.select().from(appointmentWindows).where(eq(appointmentWindows.id, booking.windowId));
-    if (!managementLinkActive(window.endsAt)) throw new PortalError("This link is invalid or has expired.", 404);
+    if (!managementLinkActive(dropoffAt(window.startsAt))) throw new PortalError("This link is invalid or has expired.", 404);
     if (booking.status !== "confirmed") throw new PortalError("This booking is unavailable for changes.");
     await submitBookingChange(tx, booking, input.data);
   });
@@ -357,7 +358,7 @@ export async function applyOperation(user: User, raw: unknown) {
         } else {
           const [job] = await db.select({ id: bookings.id }).from(bookings)
             .innerJoin(appointmentWindows, eq(appointmentWindows.id, bookings.windowId)).where(and(
-              eq(bookings.employeeId, employee.id), gt(appointmentWindows.endsAt, new Date()),
+              eq(bookings.employeeId, employee.id), or(eq(bookings.status, "in_progress"), gt(appointmentWindows.endsAt, new Date())),
               inArray(bookings.status, ["awaiting_payment", "confirmed", "in_progress"]),
               eq(sql`coalesce(${bookings.serviceZip}, ${appointmentWindows.zip})`, input.zip),
             )).limit(1);
@@ -391,7 +392,7 @@ export async function applyOperation(user: User, raw: unknown) {
         if (!input.active) {
           const [job] = await db.select({ id: bookings.id }).from(bookings)
             .innerJoin(appointmentWindows, eq(appointmentWindows.id, bookings.windowId)).where(and(
-              eq(bookings.employeeId, input.employeeId), gt(appointmentWindows.endsAt, new Date()),
+              eq(bookings.employeeId, input.employeeId), or(eq(bookings.status, "in_progress"), gt(appointmentWindows.endsAt, new Date())),
               ne(bookings.status, "completed"), ne(bookings.status, "cancelled"),
             )).limit(1);
           if (job) throw new PortalError("Reassign upcoming jobs before deactivating this contractor.");
@@ -623,6 +624,7 @@ export async function applyOperation(user: User, raw: unknown) {
         const [change] = await db.select().from(changes).where(and(eq(changes.id, input.id), eq(changes.status, "pending"))).for("update");
         if (!change) throw new PortalError("This request has already been reviewed.");
         const [booking] = await db.select().from(bookings).where(eq(bookings.id, change.bookingId)).for("update");
+        let updatedSchedule = "";
         if (input.decision === "approved") {
           const [original] = await db.select().from(appointmentWindows).where(eq(appointmentWindows.id, booking.windowId));
           if (booking.status !== "confirmed" || original.startsAt <= new Date()) throw new PortalError("The existing appointment can no longer be changed.");
@@ -647,6 +649,7 @@ export async function applyOperation(user: User, raw: unknown) {
             const [updated] = await db.update(bookings).set({
               windowId: target.id, employeeId, scheduleVersion: booking.scheduleVersion + 1, assignmentVersion: booking.assignmentVersion + 1,
             }).where(eq(bookings.id, booking.id)).returning();
+            updatedSchedule = "\n\n" + appointmentScheduleLabel(target.startsAt);
             await queueCustomerReminders(tx, updated);
             if (await queueContractorAssignment(tx, updated)) assignmentToNotify = updated.id;
           } else {
@@ -654,7 +657,7 @@ export async function applyOperation(user: User, raw: unknown) {
           }
         }
         await db.update(changes).set({ status: input.decision }).where(eq(changes.id, input.id));
-        await queueNotification(tx, booking, "change/" + change.id, "Your " + (change.windowId ? "rescheduling" : "cancellation") + " request was " + input.decision + ".");
+        await queueNotification(tx, booking, "change/" + change.id, "Your " + (change.windowId ? "rescheduling" : "cancellation") + " request was " + input.decision + "." + updatedSchedule);
         customerToNotify = booking.id;
         break;
       }

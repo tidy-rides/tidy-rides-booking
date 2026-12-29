@@ -1,3 +1,4 @@
+import { dropoffAt } from "@/lib/booking/appointment-times";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/lib/db";
@@ -22,11 +23,11 @@ export async function POST(request: Request) {
     const [row] = await getDb().select({ booking: bookings, window: appointmentWindows }).from(bookings)
       .innerJoin(appointmentWindows, eq(bookings.windowId, appointmentWindows.id))
       .where(eq(bookings.managementDigest, managementDigest(data.token)));
-    if (!row?.booking.adminCreated || row.booking.paymentMethod !== "card" || !managementLinkActive(row.window.endsAt)) return reply({ error: "Invalid payment link." }, 404);
+    if (!row?.booking.adminCreated || row.booking.paymentMethod !== "card" || !managementLinkActive(dropoffAt(row.window.startsAt))) return reply({ error: "Invalid payment link." }, 404);
     const { booking, window } = row;
     const stripeKey = paymentMethods().card ? stripePublishableKey() : undefined;
     return reply({ reference: booking.id, status: booking.status, total: booking.total, currency: booking.currency, termsUrl: booking.termsUrl,
-      pickup: window.startsAt, dropoff: window.endsAt, timeZone: process.env.BOOKING_TIME_ZONE || "UTC", stripeKey,
+      pickup: window.startsAt, dropoff: dropoffAt(window.startsAt), timeZone: process.env.BOOKING_TIME_ZONE || "UTC", stripeKey,
       canPay: booking.status === "awaiting_payment" && window.startsAt > new Date() && Boolean(stripeKey) });
   } catch (error) {
     return reply({ error: error instanceof DraftPaymentError ? error.message : "Unable to prepare payment. Try again or contact Tidy Rides." }, error instanceof DraftPaymentError ? error.status : 503);

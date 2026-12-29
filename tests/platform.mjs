@@ -22,6 +22,9 @@ assert.equal(minorAmount("155.251", 100), undefined);
 assert.equal(contractorPayout({ total: 22965, tax: 215, transportFee: 4000, tip: 1250 }, 5000), 14000);
 assert.equal(contractorPayout({ total: 18180, tax: 180, transportFee: null, tip: 0 }, 5000), 9090);
 
+import { dropoffAt } from "../lib/booking/appointment-times.ts";
+import { calendarDateTime } from "../lib/booking/calendar-export.ts";
+
 const allowedParent = "https://booking-parent.example.test";
 const build = spawnSync(process.execPath, ["node_modules/next/dist/bin/next", "build"], {
   env: { ...process.env, NEXT_TELEMETRY_DISABLED: "1", BOOKING_EMBED_ORIGINS: allowedParent },
@@ -400,6 +403,8 @@ try {
   const view = await details(await manage({ action: "view" }), 200);
   assert.equal(view.reference, assigned.id);
   assert.equal(view.canChange, true);
+  assert.equal(view.dropoff, dropoffAt(new Date(view.pickup), env.BOOKING_TIME_ZONE).toISOString());
+  assert.match(confirmations[0].body, /9:00 AM P[DS]T/);
   assert.equal(view.email, undefined);
   assert.equal(view.address, undefined);
   await details(await manage({ action: "view", token: randomBytes(32).toString("base64url") }), 404);
@@ -415,7 +420,9 @@ try {
   await details(await manage({ action: "change", windowId: "", reason: "Duplicate" }), 409);
   const { rows: [request] } = await database.query("select id from booking_changes where booking_id=$1", [assigned.id]);
   await details(await post("/api/portal", { action: "decision", id: request.id, decision: "approved" }, adminCookie), 200);
-  assert.ok(Math.abs(Date.parse((await details(await manage({ action: "view" }), 200)).pickup) - Date.parse(day(18))) < 30000);
+  const rescheduledView = await details(await manage({ action: "view" }), 200);
+  assert.ok(Math.abs(Date.parse(rescheduledView.pickup) - Date.parse(day(18))) < 30000);
+  assert.equal(rescheduledView.dropoff, dropoffAt(new Date(rescheduledView.pickup), env.BOOKING_TIME_ZONE).toISOString());
   const { rows: versions } = await database.query("select distinct event from notifications where booking_id=$1 and event like 'reminder/hour/%' order by event", [assigned.id]);
   assert.deepEqual(versions.map((row) => row.event), ["reminder/hour/0", "reminder/hour/1"]);
   // Deliver old due reminders, which must be suppressed; deliver the rescheduled reminder with the latest name.
@@ -445,7 +452,7 @@ try {
   assert.ok(review.every(row => new Date(row.available_at) > new Date() && row.body.includes("Tidy+Rides+LLC")));
   assert.equal((await details(await manage({ action: "view" }), 200)).canChange, false);
   await details(await manage({ action: "change", windowId: "", reason: "Too late" }), 409);
-  await database.query("update appointment_windows set starts_at=now()-interval '32 days', ends_at=now()-interval '31 days' where id=$1", [targetWindow]);
+  await database.query("update appointment_windows set starts_at=now()-interval '33 days', ends_at=now()-interval '32 days' where id=$1", [targetWindow]);
   await details(await manage({ action: "view" }), 404);
   await database.query("delete from booking_changes where booking_id=$1", [assigned.id]);
   console.log("Passed branded confirmation, scoped management link, reschedule, cancellation request, reminder suppression, provider name and review scheduling.");
@@ -756,7 +763,10 @@ try {
     assert.equal((await lookup()).length, 2);
     const calendarFile = await fetch(base + "/api/employee/calendar/" + first.id, { headers: { cookie: dailyCookie } });
     assert.equal(calendarFile.status, 200);
-    assert.match(await calendarFile.text(), /BEGIN:VCALENDAR/);
+    const ics = await calendarFile.text();
+    assert.match(ics, /BEGIN:VCALENDAR/);
+    assert.match(ics, /SUMMARY:Tidy Rides drop-off/);
+    assert.ok(ics.includes("DTSTART:" + calendarDateTime(dropoffAt(new Date(slots[0].startsAt), env.BOOKING_TIME_ZONE))));
     assert.equal((await fetch(base + "/api/employee/calendar/" + first.id, { headers: { cookie: adminCookie } })).status, 403);
     console.log("Passed staffed hourly publication, daily capacity, cancellation, schedule protection and calendar export.");
   }
@@ -893,7 +903,10 @@ try {
     await mobile.getByRole("button", { name: "Previous month", exact: true }).click();
   }
   await mobile.getByRole("group", { name: "Choose a date" }).locator("button[aria-pressed]:enabled").first().click();
-  await mobile.getByRole("group", { name: "Appointment window" }).getByRole("button").first().click();
+  const pickupOption = mobile.getByRole("group", { name: "Appointment window" }).getByRole("button").first();
+  assert.match(await pickupOption.innerText(), /^\d{1,2}:\d{2} [AP]M$/);
+  await pickupOption.click();
+  await mobile.getByText(/Your cleaned items will be dropped off at 9:00 AM the next day/).waitFor();
   await mobile.getByLabel("First name").fill("Fixture");
   await mobile.getByLabel("Last name").fill("Customer");
   await mobile.getByLabel("Email address", { exact: true }).fill(email);

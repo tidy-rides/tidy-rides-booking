@@ -1,3 +1,4 @@
+import { dropoffAt } from "@/lib/booking/appointment-times";
 import { and, eq, notInArray } from "drizzle-orm";
 import { z } from "zod";
 import { currentUser } from "@/lib/auth/session";
@@ -15,7 +16,7 @@ export async function GET(_: Request, { params }: { params: Promise<{ id: string
     .from(bookings).innerJoin(appointmentWindows, eq(appointmentWindows.id, bookings.windowId)).where(and(
       eq(bookings.id, parsed.data), eq(bookings.employeeId, user.id), notInArray(bookings.status, ["cancelled", "awaiting_payment"])));
   if (!row) return new Response("Not found.", { status: 404, headers });
-  return new Response(appointmentIcs(parsed.data, row.startsAt, row.endsAt), {
-    headers: { ...headers, "Content-Type": "text/calendar; charset=utf-8", "Content-Disposition": 'attachment; filename="tidy-rides-pickup.ics"' },
+  return new Response(appointmentIcs(parsed.data, row.startsAt, row.endsAt, dropoffAt(row.startsAt)), {
+    headers: { ...headers, "Content-Type": "text/calendar; charset=utf-8", "Content-Disposition": 'attachment; filename="tidy-rides-appointment.ics"' },
   });
 }
