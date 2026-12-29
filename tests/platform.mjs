@@ -11,9 +11,13 @@ import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { chromium } from "playwright";
 import pg from "pg";
 import { generateVAPIDKeys } from "web-push";
-import { contractorPayout, minorAmount } from "../lib/booking/price.ts";
+import { contractorPayout, minorAmount, tipForPercentage } from "../lib/booking/price.ts";
 
 assert.equal(minorAmount("155.25", 100), 15525);
+assert.equal(tipForPercentage(17500, 15), 2625);
+assert.equal(tipForPercentage(17500, 20), 3500);
+assert.equal(tipForPercentage(999, 15), 150);
+assert.equal(tipForPercentage(0, 15), 0);
 assert.equal(minorAmount("155.251", 100), undefined);
 assert.equal(contractorPayout({ total: 22965, tax: 215, transportFee: 4000, tip: 1250 }, 5000), 14000);
 assert.equal(contractorPayout({ total: 18180, tax: 180, transportFee: null, tip: 0 }, 5000), 9090);
@@ -330,6 +334,7 @@ try {
   const bad = pricingBooking(2, 15500);
   await details(await book({ ...bad, items: [{ ...bad.items[0], makeModels: ["only one"] }] }), 422);
   await details(await book({ ...bad, items: [{ ...bad.items[0], makeModels: undefined }] }), 422);
+  await details(await book({ ...bad, items: [{ ...bad.items[0], makeModels: ["   ", "Model B"] }] }), 400);
   await details(await book({ ...bad, expectedTotal: bad.expectedTotal - 1 }), 409);
   await details(await book({ ...bad, tip: -1 }), 400);
   await details(await book({ ...bad, termsUrl: base + "/booking-terms/v1" }), 409);
@@ -609,7 +614,8 @@ try {
   await details(await post("/api/portal", { action: "cash-received", bookingId: draftOffline.id }, adminCookie), 200);
   const { rows: [offlinePaid] } = await database.query("select status,payment_status from bookings where id=$1", [draftOffline.id]);
   assert.deepEqual(offlinePaid, { status: "confirmed", payment_status: "paid" });
-  const { rows: [offlineConfirmation] } = await database.query("select body from notifications where booking_id=$1 and event='confirmed'", [draftOffline.id]);
+  const { rows: [offlineConfirmation] } = await database.query("select body from notifications where booking_id=$1 and event='confirmed' and channel='email'", [draftOffline.id]);
+  assert.equal((await database.query("select count(*)::integer as count from notifications where booking_id=$1 and channel='sms'", [draftOffline.id])).rows[0].count, 0);
   assert.ok(offlineConfirmation.body.includes("#" + offlineToken));
   const adminBookingsPage = await fetch(base + "/admin?module=jobs", { headers: { cookie: adminCookie } });
   assert.match(await adminBookingsPage.text(), new RegExp("manage-booking#" + offlineToken));
@@ -731,17 +737,28 @@ try {
     assert.equal(brand.overflow, false);
   }
   await assertBookingBrand(pricingPage);
+  assert.equal(await pricingPage.getByRole("link", { name: "949 209 0293" }).getAttribute("href"), "tel:+19492090293");
+  assert.equal(await pricingPage.getByRole("link", { name: "text", exact: true }).getAttribute("href"), "sms:+19492090293");
+  assert.equal(await pricingPage.getByRole("button", { name: "15%", exact: true }).getAttribute("aria-pressed"), "true");
   const addSeat = pricingPage.getByRole("button", { name: "Add one Car Seat", exact: true });
   await addSeat.click();
   await addSeat.click();
   const seat1 = pricingPage.getByRole("group", { name: "Car Seat 1", exact: true });
   const seat2 = pricingPage.getByRole("group", { name: "Car Seat 2", exact: true });
   await seat1.getByLabel("Make and model of car seat/stroller").fill("Model A");
-  await seat2.getByLabel("Make and model of car seat/stroller").fill("Model B");
+  const model2 = seat2.getByLabel("Make and model of car seat/stroller");
+  assert.equal(await model2.evaluate((input) => input.checkValidity()), false);
+  await model2.fill("   ");
+  assert.equal(await model2.evaluate((input) => input.checkValidity()), false);
+  await model2.fill("Model B");
   assert.equal(await seat2.getByLabel("Make and model of car seat/stroller").getAttribute("required"), "");
   await seat1.getByRole("button", { name: "Why we ask for make and model" }).click();
   await seat1.getByRole("tooltip").waitFor();
   await seat1.getByLabel("Biohazard - urine, vomit, blowout").check();
+  const summary = pricingPage.getByRole("region", { name: "Booking summary" });
+  await summary.getByText("$243.40", { exact: true }).waitFor();
+  await pricingPage.getByRole("button", { name: "20%", exact: true }).click();
+  await summary.getByText("$252.15", { exact: true }).waitFor();
   await pricingPage.getByRole("button", { name: "Custom tip" }).click();
   await pricingPage.getByLabel("Custom tip (USD)").fill("12.50");
   await pricingPage.getByRole("region", { name: "Booking summary" }).getByText("$229.65", { exact: true }).waitFor();
@@ -782,7 +799,7 @@ try {
           };
         },
         async confirmPayment(options) {
-          if (options.elements.amount !== 7575 || !options.clientSecret.startsWith("pi_fixture_secret_")) {
+          if (options.elements.amount !== 8625 || !options.clientSecret.startsWith("pi_fixture_secret_")) {
             return { error: { message: "Wrong payment amount or intent" } };
           }
           return { paymentIntent: { status: "succeeded" } };
@@ -826,13 +843,12 @@ try {
   await phoneField.fill("(555) 000-0000");
   await phoneField.blur();
   assert.equal(await phoneField.inputValue(), "+15550000000");
-  const secondaryPhoneField = mobile.getByLabel("Secondary phone no");
-  await secondaryPhoneField.fill("1 555 000 0001");
-  await secondaryPhoneField.blur();
-  assert.equal(await secondaryPhoneField.inputValue(), "+15550000001");
+  assert.equal(await mobile.getByLabel("Secondary phone no").count(), 0);
+  assert.equal(await mobile.getByLabel("Secondary email address").count(), 0);
   await mobile.getByLabel("Pickup and delivery address").fill("100 Fixture Street");
   await mobile.getByLabel("Apt / Suite").fill("4B");
-  await mobile.getByLabel("Secondary email address").fill("backup@example.test");
+  await mobile.getByRole("button", { name: "No tip", exact: true }).click();
+  assert.equal(await mobile.getByLabel("Send booking updates by SMS.", { exact: false }).isChecked(), false);
   await mobile.getByLabel("Send booking updates by SMS.", { exact: false }).check();
   const termsLink = mobile.getByRole("link", { name: "Booking terms" });
   await termsLink.click();
@@ -851,7 +867,7 @@ try {
   assert.deepEqual(extrasByUnit, [[stain, 1], [odor, 1], [stain, 2]]);
   assert.equal(cash.terms_url, termsUrl);
   assert.equal(cash.phone, "+15550000000");
-  assert.deepEqual(cash.additional_contact, { apartment: "4B", secondaryEmail: "backup@example.test", secondaryPhone: "+15550000001" });
+  assert.deepEqual(cash.additional_contact, { apartment: "4B" });
   const { rows: [customerConfirmation] } = await database.query("select body from notifications where booking_id=$1 and event='confirmed' and channel='email'", [cash.id]);
   const customerLink = customerConfirmation.body.match(/https?:\/\/[^\s]+\/manage-booking#[A-Za-z0-9_-]{43}/)[0];
   const guest = await browser.newPage({ viewport: { width: 390, height: 844 } });
@@ -909,13 +925,15 @@ try {
     const data = route.request().postDataJSON();
     assert.equal(data.checkoutMode, "intent");
     assert.equal(data.termsAccepted, true);
-    assert.equal(data.expectedTotal, 7575);
+    assert.equal(data.expectedTotal, 8625);
+    assert.equal(data.tip, 1050);
+    assert.equal(data.smsConsent, false);
     inlineRequests++;
     await route.fulfill({ status: 201, json: {
       id: randomUUID(), status: "awaiting_payment", paymentIntentClientSecret: "pi_fixture_secret_browser",
     } });
   });
-  await inlinePage.getByRole("button", { name: "Book and pay $75.75" }).click();
+  await inlinePage.getByRole("button", { name: "Book and pay $86.25" }).click();
   await inlinePage.getByText("Payment submitted", { exact: true }).waitFor();
   assert.equal(await inlinePage.getByLabel("First name").isDisabled(), true);
   assert.equal(inlinePage.url(), base + "/book");
