@@ -52,9 +52,9 @@ function CatalogEditor({ entry }: { entry?: typeof catalog.$inferSelect }) {
       </label>
       <label className="flex gap-2 text-sm"><input type="checkbox" name="requiresMakeModel" defaultChecked={entry?.requiresMakeModel ?? true} /> Require make and model per item</label>
     </>}
-    {entry?.kind === "service" && <label className="grid gap-1 text-sm font-medium">Tip presets ({currency}, comma separated)
+    {entry?.kind === "service" && <label className="grid gap-1 text-sm font-medium">Manual booking tip presets ({currency}, comma separated)
       <input name="tipPresetsMajor" className="rounded-lg border border-edge bg-white px-3 py-2" defaultValue={entry.tipPresets.map((amount) => amount / scale).join(", ")} />
-      <span className="font-normal text-muted">For example: 10, 15, 20. No tip and custom amount are always available.</span>
+      <span className="font-normal text-muted">For example: 10, 15, 20. No tip and custom amount are always available. Customer-facing bookings use percentage tips instead.</span>
     </label>}
     <input type="hidden" name="repeatMonths" value="0" />
     <Toggle label="Visible in booking" checked={entry?.active ?? true} />

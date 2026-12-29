@@ -28,6 +28,7 @@ export async function BookingPage({ embedded = false }: { embedded?: boolean }) 
         <h1>Cleaner seats. Happier rides.</h1>
         <span className="booking-tagline">Made for the Messy Years.</span>
         <p>Professional car seat and stroller cleaning with convenient pickup and delivery. Choose your items, pick a date and book in about a minute.</p>
+        <p className="booking-contact">Questions about booking? <a href="tel:+19492090293">Call</a> or <a href="sms:+19492090293">text</a> us at <a href="tel:+19492090293">949 209 0293</a>.</p>
       </div>
       <div className="booking-category"><span>Car Seat and Stroller Cleaning</span></div>
       <div id="book" className="booking-shell">

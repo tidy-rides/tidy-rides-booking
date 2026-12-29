@@ -2,6 +2,10 @@ export function taxFor(subtotal: number, basisPoints: number) {
   return Math.round(subtotal * basisPoints / 10_000);
 }
 
+export function tipForPercentage(cleaningSubtotal: number, percentage: number) {
+  return Math.round(cleaningSubtotal * percentage / 100);
+}
+
 export const maxMoney = 2147483647;
 export const maxTip = 100_000;
 
