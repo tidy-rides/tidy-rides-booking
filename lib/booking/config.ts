@@ -5,9 +5,9 @@ export function termsVersionFromUrl(url: string) {
 }
 
 export function bookingPrivacyUrl() {
-  const url = process.env.BOOKING_PRIVACY_URL?.trim() || "https://www.tidyridesco.com/privacy/";
+  const url = process.env.BOOKING_PRIVACY_URL?.trim() || "https://tidy-rides-web.netlify.app/privacy/";
   try { if (new URL(url).protocol === "https:") return url; } catch { /* fallback */ }
-  return "https://www.tidyridesco.com/privacy/";
+  return "https://tidy-rides-web.netlify.app/privacy/";
 }
 
 export function bookingConfig() {
