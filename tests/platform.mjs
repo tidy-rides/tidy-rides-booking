@@ -229,7 +229,7 @@ try {
   const env = {
     ...process.env, NEXT_TELEMETRY_DISABLED: "1", APP_ORIGIN: base, DATABASE_URL: connectionString,
     ADMIN_PASSWORD_EMAIL: "", ADMIN_PASSWORD_HASH: "",
-    BOOKING_CURRENCY: "USD", BOOKING_TIME_ZONE: "America/Los_Angeles", BOOKING_TERMS_URL: "", BOOKING_TAX_BASIS_POINTS: "100",
+    BOOKING_CURRENCY: "USD", BOOKING_TIME_ZONE: "America/Los_Angeles", BOOKING_TERMS_URL: "", BOOKING_PRIVACY_URL: "", BOOKING_TAX_BASIS_POINTS: "100",
     BOOKING_STAFF_CAPACITY: "false", BOOKING_ALLOW_ALL_US_ZIPS: "true", BOOKING_ALLOW_CASH: "true", BOOKING_ALLOW_CARD: "true", STRIPE_SECRET_KEY: "sk_test_fixture",
     STRIPE_WEBHOOK_SECRET: secret, STRIPE_PUBLISHABLE_KEY: "pk_test_fixture", RESEND_API_KEY: "local_resend_key", EMAIL_FROM: "Tidy Rides <sender@example.test>",
     SMS_PROVIDER: "quo", QUO_API_KEY: "quo_fixture_key", QUO_PHONE_NUMBER_ID: "PNfixture",
@@ -660,7 +660,7 @@ try {
   assert.equal(quote.canPay, true);
   assert.equal(quote.total, cardData.expectedTotal);
   assert.equal(quote.termsVersion, "v3");
-  assert.match(quote.privacyUrl, /\/privacy\//);
+  assert.equal(quote.privacyUrl, "https://tidy-rides-web.netlify.app/privacy/");
   assert.equal(quote.email, undefined);
   assert.equal(quote.address, undefined);
   assert.equal((await database.query("select terms_accepted_at from bookings where id=$1", [draftCard.id])).rows[0].terms_accepted_at, null);
