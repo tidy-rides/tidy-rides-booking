@@ -32,6 +32,13 @@ export function BookingCard({ booking, window, showContact, showPayment, childre
     </div>}
     {showPayment && <div className="text-sm">
       <p>{moneyLabel(booking.total, booking.currency)} · {(booking.adminCreated && booking.paymentMethod === "cash" ? "Offline" : displayStatus(booking.paymentMethod))} · {displayStatus(booking.paymentStatus)}</p>
+      {booking.promoCode && <dl className="my-2 grid gap-1 rounded-lg bg-cream p-3">
+        <div className="flex justify-between gap-2"><dt>Promo code</dt><dd className="font-semibold">{booking.promoCode} ({booking.promoKind === "percentage" ? (booking.promoValue ?? 0) / 100 + "%" : moneyLabel(booking.promoValue ?? 0, booking.currency)})</dd></div>
+        <div className="flex justify-between gap-2"><dt>Original subtotal (before tax and tip)</dt><dd>{moneyLabel(booking.total - booking.tax - booking.tip + booking.discountAmount, booking.currency)}</dd></div>
+        <div className="flex justify-between gap-2"><dt>Discount</dt><dd>−{moneyLabel(booking.discountAmount, booking.currency)}</dd></div>
+        <div className="flex justify-between gap-2"><dt>Tax / tip</dt><dd>{moneyLabel(booking.tax, booking.currency)} / {moneyLabel(booking.tip, booking.currency)}</dd></div>
+        <div className="flex justify-between gap-2 font-semibold"><dt>Final total</dt><dd>{moneyLabel(booking.total, booking.currency)}</dd></div>
+      </dl>}
       {booking.transportFee !== null && <p>Transport {moneyLabel(booking.transportFee, booking.currency)} · Tip {moneyLabel(booking.tip, booking.currency)}</p>}
       {booking.paidAt && <p>Payment recorded {new Intl.DateTimeFormat("en", { dateStyle: "medium", timeZone: "UTC" }).format(booking.paidAt)}</p>}
       {booking.refundedAmount > 0 && <p>Refunded {moneyLabel(booking.refundedAmount, booking.currency)}</p>}
@@ -49,3 +56,4 @@ export function ProgressForm({ id, status, jobStep }: { id: string; status: stri
     {jobStep + 1 === pickupPhotoStep && <PickupPhoto />}
   </OperationForm>;
 }
+

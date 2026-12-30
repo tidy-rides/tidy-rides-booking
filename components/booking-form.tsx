@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { catalog as catalogTable } from "@/lib/db/schema";
 import { normalizePhoneNumber } from "@/lib/booking/phone";
-import { itemTotal, maxTip, taxFor, tipForPercentage } from "@/lib/booking/price";
+import { itemTotal, maxTip, promoDiscount, taxFor, tipForPercentage } from "@/lib/booking/price";
 import { BookingTermsDialog } from "./booking-terms-dialog";
 import { BookingCalendar } from "./booking-calendar";
 import { BookingIcon } from "./booking-icons";
@@ -110,8 +110,10 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
   const requestBody = useRef<string | undefined>(undefined);
   const [paymentSubmitted, setPaymentSubmitted] = useState(false);
   const submittingRef = useRef(false);
-  const inlinePayment = !admin && paymentMethod === "card" && Boolean(stripeKey);
-  const needsTerms = !admin || paymentMethod === "cash";
+  const [promoText, setPromoText] = useState("");
+  const [promo, setPromo] = useState<{ code: string; kind: "fixed" | "percentage"; value: number } | null>(null);
+  const [promoError, setPromoError] = useState("");
+  const [checkingPromo, setCheckingPromo] = useState(false);
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -136,8 +138,12 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
     : admin ? tipChoice : tipForPercentage(cleaningSubtotal, tipChoice);
   const missingMakeModel = items.some((item) => item.requiresMakeModel && item.units.some((unit) => !unit.makeModel.trim()));
   const invalidTip = tipChoice === "custom" ? !validCustomTip : tip > maxTip;
-  const tax = taxFor(subtotal, config.taxBasisPoints);
-  const total = subtotal + tax + tip;
+  const discount = promoDiscount(subtotal, promo);
+  const tax = taxFor(subtotal - discount, config.taxBasisPoints);
+  const total = subtotal - discount + tax + tip;
+  const free = items.length > 0 && total === 0 && Boolean(promo);
+  const inlinePayment = !admin && paymentMethod === "card" && Boolean(stripeKey) && !free;
+  const needsTerms = !admin || paymentMethod === "cash" || free;
   const elementsAmount = items.length && total > 0 ? total : initialAmount;
   useEffect(() => {
     if (elements && elementsAmount !== lastElementsAmount.current) {
@@ -154,6 +160,25 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
   const time = new Intl.DateTimeFormat("en-US", { timeZone: config.timeZone, hour: "numeric", minute: "2-digit" });
   const labelTime = (window: Window) => time.format(new Date(window.startsAt));
   const labelWindow = (window: Window) => date.format(new Date(window.startsAt));
+
+  async function applyPromo() {
+    setCheckingPromo(true);
+    setPromoError("");
+    setPromo(null);
+    try {
+      const response = await fetch("/api/promo", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: promoText }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error);
+      setPromo(result);
+      setPromoText(result.code);
+    } catch (error) {
+      setPromoError(error instanceof Error ? error.message : "Unable to check this code.");
+    } finally {
+      setCheckingPromo(false);
+    }
+  }
 
   async function checkAvailability() {
     setChecking(true);
@@ -184,7 +209,7 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selectedWindow || submittingRef.current || paymentSubmitted || !items.length) return;
+    if (!selectedWindow || submittingRef.current || paymentSubmitted || !items.length || checkingPromo || (promoText.trim() && !promo)) return;
     const fields = new FormData(event.currentTarget);
     if (!paymentIntentSecret && (missingMakeModel || invalidTip)) {
       setError(missingMakeModel ? "Enter the make and model for every selected item." : "Enter a valid tip amount.");
@@ -209,7 +234,7 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
       if (!secret) {
         const body = JSON.stringify({
           requestId: id, paymentMethod, checkoutMode: inlinePayment ? "intent" : undefined, zip, serviceId, windowId, expectedTotal: total,
-          tip, items: items.map(({ id, quantity, unitExtras, requiresMakeModel, units }) => ({ id, quantity, unitExtras,
+          tip, promoCode: promo?.code, items: items.map(({ id, quantity, unitExtras, requiresMakeModel, units }) => ({ id, quantity, unitExtras,
             makeModels: requiresMakeModel ? units.map((unit) => unit.makeModel.trim()) : undefined })),
           name: [fields.get("firstName"), fields.get("lastName")].map((value) => String(value ?? "").trim()).filter(Boolean).join(" "),
           email: fields.get("email"), phone: normalizePhoneNumber(String(fields.get("phone") ?? "")), address: fields.get("address"),
@@ -225,6 +250,10 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
         const result = await response.json();
         if (!response.ok) {
           if (response.status < 500) setRequestId(undefined);
+          if (promo && response.status === 409) {
+            setPromo(null);
+            setPromoError("Check or remove the promo code before retrying.");
+          }
           throw new Error(result.error);
         }
         if (admin) { setAdminResult(result); return; }
@@ -280,7 +309,7 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
     <h2 className="text-xl font-semibold">Your booking is confirmed</h2>
     {selectedWindow && <div className="mt-2"><p>Pickup: {labelWindow(selectedWindow)}</p><p>Drop-off: {date.format(new Date(selectedWindow.dropoff))}</p></div>}
     <p>Booking reference <strong className="break-all">{reference}</strong></p>
-    <p>{paymentMethod === "cash" ? "Cash due on pickup" : "Total paid"} <strong>{formatPrice(total)}</strong></p>
+    <p>{free ? "No payment required" : paymentMethod === "cash" ? "Cash due on pickup" : "Total paid"} <strong>{formatPrice(total)}</strong></p>
   </section>;
 
   const resetDate = () => { setDay(""); setWindow(""); };
@@ -403,6 +432,21 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
           <textarea name="notes" placeholder="e.g. Gate code, leave at front door" maxLength={2000} className="booking-input booking-notes" />
         </label>
       </Section>
+      <Section title="Promo code">
+        <p>Discounts apply to cleaning, extras and transport, not tips.</p>
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="min-w-0 flex-1">Promo code
+            <input className="booking-input mt-1 w-full" maxLength={40} autoComplete="off" value={promoText}
+              disabled={checkingPromo} onChange={(event) => { setPromoText(event.target.value); setPromo(null); setPromoError(""); }}
+              onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); if (promoText.trim() && !checkingPromo) void applyPromo(); } }} />
+          </label>
+          {promo ? <Button type="button" onClick={() => { setPromo(null); setPromoText(""); setPromoError(""); }}>Remove</Button>
+            : <Button type="button" disabled={!promoText.trim() || checkingPromo} onClick={applyPromo}>{checkingPromo ? "Checking…" : "Apply code"}</Button>}
+          {!promo && promoText && <Button type="button" disabled={checkingPromo} onClick={() => { setPromoText(""); setPromoError(""); }}>Clear</Button>}
+        </div>
+        {promo && <p role="status">Code {promo.code} applied: {promo.kind === "percentage" ? promo.value / 100 + "%" : formatPrice(promo.value)} off before tip.</p>}
+        {promoError && <p role="alert" className="booking-error">{promoError}</p>}
+      </Section>
       <Section title="Tip your contractor">
         <p>Optional. Your entire tip goes to your contractor.{!admin && " Percentage tips are based on cleaning and extras, before transport and tax."}</p>
         <div className="booking-choices" role="group" aria-label="Tip amount">
@@ -424,7 +468,7 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
           <p>Your booking is confirmed once Stripe verifies the payment.</p>
           <p>Booking reference <strong className="break-all">{reference}</strong></p>
         </div> : <>
-        {methods.card && methods.cash && <fieldset className="booking-locked-details" disabled={submitting || Boolean(paymentIntentSecret)}>
+        {!free && methods.card && methods.cash && <fieldset className="booking-locked-details" disabled={submitting || Boolean(paymentIntentSecret)}>
           <div className="booking-payment">
             <label className="booking-check"><input type="radio" name="payment" checked={paymentMethod === "card"}
               onChange={() => setPaymentMethod("card")} /> {admin ? "Create card payment link" : "New credit card"}</label>
@@ -439,18 +483,18 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
             onLoadError={() => { setCardReady(false); setCardLoadError(true); }} />
           {paymentIntentSecret && <p>Your appointment is temporarily reserved. You can retry your payment here.</p>}
         </>}
-        {admin && paymentMethod === "cash" && <label className="booking-check"><input type="checkbox" checked={offlinePaid} onChange={(event) => setOfflinePaid(event.target.checked)} /> Payment already received (confirm booking now)</label>}
+        {admin && !free && paymentMethod === "cash" && <label className="booking-check"><input type="checkbox" checked={offlinePaid} onChange={(event) => setOfflinePaid(event.target.checked)} /> Payment already received (confirm booking now)</label>}
         {needsTerms && <fieldset className="booking-locked-details" disabled={submitting || Boolean(paymentIntentSecret)}>
           {admin && <p className="text-sm">Confirm that the customer has accepted the booking terms.</p>}
           <BookingTermsDialog url={config.termsUrl} version={config.termsVersion} builtIn={config.useTermsDialog} accepted={acceptedTerms}
             onChange={(value) => { setAcceptedTerms(value); setError(""); }} />
         </fieldset>}
         {!admin && <p className="text-sm">Read our <a href={config.privacyUrl} target="_blank" rel="noopener noreferrer" className="underline">Privacy Policy</a> (opens in a new tab).</p>}
-        {admin ? <p>{paymentMethod === "card" ? "Reserve the slot and share the payment link. The customer accepts the terms and pays online." : offlinePaid ? "Confirm booking and record offline payment." : "Save a draft and reserve the slot until you record payment or cancel it."}</p> : !inlinePayment && <p>{paymentMethod === "cash" ? "Pay in cash when we pick up your items." : "Complete payment securely through Stripe Checkout in a new tab."}</p>}
+        {free ? <p>No payment required with this discount.</p> : admin ? <p>{paymentMethod === "card" ? "Reserve the slot and share the payment link. The customer accepts the terms and pays online." : offlinePaid ? "Confirm booking and record offline payment." : "Save a draft and reserve the slot until you record payment or cancel it."}</p> : !inlinePayment && <p>{paymentMethod === "cash" ? "Pay in cash when we pick up your items." : "Complete payment securely through Stripe Checkout in a new tab."}</p>}
         {!paymentIntentSecret && missingMakeModel && <p className="booking-error">Enter the make and model for every required item before booking.</p>}
-        <Button type="submit" className="booking-submit" disabled={!selectedWindow || !items.length || submitting || (needsTerms && !acceptedTerms) ||
+        <Button type="submit" className="booking-submit" disabled={!selectedWindow || !items.length || submitting || checkingPromo || Boolean(promoText.trim() && !promo) || (needsTerms && !acceptedTerms) ||
           (!paymentIntentSecret && (missingMakeModel || invalidTip)) || (inlinePayment && (!stripe || !cardComplete || !cardReady))}>
-          {submitting ? "Processing…" : admin ? (paymentMethod === "cash" && offlinePaid ? "Confirm booking" : "Save draft booking") : inlinePayment ? "Book and pay " + formatPrice(total) : "Save Booking"}
+          {submitting ? "Processing…" : free ? "Confirm booking" : admin ? (paymentMethod === "cash" && offlinePaid ? "Confirm booking" : "Save draft booking") : inlinePayment ? "Book and pay " + formatPrice(total) : "Save Booking"}
         </Button>
         {error && <p role="alert" className="booking-error">{error}</p>}
         </>}
@@ -465,6 +509,7 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
         <dl>{summaryRows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
         <div className="booking-amount"><span>Cleaning and extras</span><strong>{formatPrice(subtotal - service.price)}</strong></div>
         <div className="booking-amount"><span>Transport fee</span><strong>{formatPrice(service.price)}</strong></div>
+        {promo && <div className="booking-amount"><span>Promo code ({promo.code})</span><strong>−{formatPrice(discount)}</strong></div>}
         {tax > 0 && <div className="booking-amount"><span>Tax</span><strong>{formatPrice(tax)}</strong></div>}
         <div className="booking-amount"><span>Tip</span><strong>{formatPrice(tip)}</strong></div>
         <div className="booking-total" aria-live="polite"><span>TOTAL</span><span>{formatPrice(total)}</span></div>
@@ -478,3 +523,4 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
     </aside>
   </form>;
 }
+

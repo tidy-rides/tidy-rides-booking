@@ -134,6 +134,13 @@
       "when": 1798646052334,
       "tag": "0018_booking_terms_version",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1798654910435,
+      "tag": "0019_promo_codes",
+      "breakpoints": true
     }
   ]
 }
