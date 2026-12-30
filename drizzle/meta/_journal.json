@@ -127,6 +127,13 @@
       "when": 1798566856562,
       "tag": "0017_daily_availability",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1798646052334,
+      "tag": "0018_booking_terms_version",
+      "breakpoints": true
     }
   ]
 }

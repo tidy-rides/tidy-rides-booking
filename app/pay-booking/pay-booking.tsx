@@ -5,9 +5,9 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { bookingStripeAppearance } from "@/lib/integrations/stripe-appearance";
 
-type Quote = { reference: string; status: string; total: number; currency: string; pickup: string; dropoff: string; timeZone: string; termsUrl: string; stripeKey?: string; canPay: boolean };
-async function requestPayment(token: string, action: "view" | "start") {
-  const response = await fetch("/api/pay-booking", { method: "POST", headers: { "Content-Type": "application/json" }, cache: "no-store", body: JSON.stringify({ token, action, ...(action === "start" ? { termsAccepted: true } : {}) }) });
+type Quote = { reference: string; status: string; total: number; currency: string; pickup: string; dropoff: string; timeZone: string; termsUrl: string; termsVersion: string | null; privacyUrl: string; stripeKey?: string; canPay: boolean };
+async function requestPayment(token: string, action: "view" | "start", quote?: Quote) {
+  const response = await fetch("/api/pay-booking", { method: "POST", headers: { "Content-Type": "application/json" }, cache: "no-store", body: JSON.stringify({ token, action, ...(action === "start" ? { termsAccepted: true, termsVersion: quote?.termsVersion, termsUrl: quote?.termsUrl } : {}) }) });
   const result = await response.json();
   if (!response.ok) throw new Error(result.error ?? "Unable to load payment.");
   return result;
@@ -40,10 +40,10 @@ export function PayBooking() {
     requestPayment(value, "view").then(setQuote).catch((err) => setError(err.message)).finally(() => setBusy(false));
   }, []);
   async function start() {
-    if (!accepted) return;
+    if (!accepted || !quote?.termsVersion) return;
     setBusy(true); setError("");
     try {
-      const result = await requestPayment(token, "start");
+      const result = await requestPayment(token, "start", quote);
       if (result.paid || result.paymentPending) setSubmitted(true);
       else if (result.clientSecret) setSecret(result.clientSecret);
       else throw new Error("Payment unavailable.");
@@ -60,9 +60,10 @@ export function PayBooking() {
       <dl className="grid gap-3 sm:grid-cols-2"><div><dt className="text-sm text-muted">Pick-up</dt><dd>{format(quote.pickup)}</dd></div><div><dt className="text-sm text-muted">Drop-off</dt><dd>{format(quote.dropoff)}</dd></div></dl>
       {submitted || ["confirmed", "in_progress", "completed"].includes(quote.status) ? <p role="status">{submitted ? "Payment submitted. Your booking is confirmed once Stripe verifies your payment." : "Your booking is confirmed. Thank you!"}</p>
       : !quote.canPay ? <p>This booking is no longer available for payment. Please contact Tidy Rides.</p>
-      : secret && stripe ? <Elements stripe={stripe} options={{ clientSecret: secret, appearance: bookingStripeAppearance }}><CardForm amount={amount} onComplete={() => { setSubmitted(true); void requestPayment(token, "start").catch(() => undefined); }} /></Elements>
-      : <><label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={accepted} onChange={(event) => setAccepted(event.target.checked)} /><span>I accept the <a className="underline" href={quote.termsUrl} target="_blank" rel="noopener noreferrer">booking terms</a>.</span></label>
+      : secret && stripe ? <Elements stripe={stripe} options={{ clientSecret: secret, appearance: bookingStripeAppearance }}><CardForm amount={amount} onComplete={() => { setSubmitted(true); void requestPayment(token, "start", quote).catch(() => undefined); }} /></Elements>
+      : <><label className="flex items-start gap-2 text-sm"><input type="checkbox" required checked={accepted} onChange={(event) => setAccepted(event.target.checked)} /><span>I accept the <a className="underline" href={quote.termsUrl} target="_blank" rel="noopener noreferrer">Terms &amp; Conditions</a> ({quote.termsVersion}) and confirm that I have read and agree to them.</span></label>
         <Button type="button" disabled={!accepted || busy} onClick={start}>{busy ? "Preparing…" : "Continue to secure payment"}</Button></>}
+      <a href={quote.privacyUrl} className="text-sm underline" target="_blank" rel="noopener noreferrer">Privacy Policy</a>
       <a href={"/manage-booking#" + token} className="text-sm underline">Manage booking</a>
     </section>}
     <a href="mailto:tidyridesco@gmail.com" className="text-sm underline">Need help? Email Tidy Rides</a>

@@ -41,6 +41,7 @@ export const bookingInput = coverageQuery.extend({
   smsConsent: z.boolean(),
   termsAccepted: z.literal(true),
   termsUrl: z.url(),
+  termsVersion: z.string().min(1).max(64),
 });
 
 export const adminBookingInput = bookingInput.extend({ termsAccepted: z.boolean(), offlinePaid: z.boolean().default(false) });
@@ -118,7 +119,7 @@ export async function reserve(input: z.infer<typeof bookingInput> | z.infer<type
       if (prior.requestHash !== requestHash) throw new BookingError("Refresh the form before submitting another booking.", 409);
       return prior;
     }
-    if (config.termsUrl !== input.termsUrl) throw new BookingError("The terms have changed. Reload the form to review them.", 409);
+    if (config.termsUrl !== input.termsUrl || config.termsVersion !== input.termsVersion) throw new BookingError("The terms have changed. Reload the form to review them.", 409);
 
     const [window] = await tx.select().from(appointmentWindows).where(and(
       eq(appointmentWindows.id, input.windowId),
@@ -231,7 +232,7 @@ export async function reserve(input: z.infer<typeof bookingInput> | z.infer<type
       additionalContact: input.secondaryEmail || input.secondaryPhone || input.apartment ? {
         secondaryEmail: input.secondaryEmail, secondaryPhone: input.secondaryPhone, apartment: input.apartment,
       } : undefined,
-      currency: config.currency, termsUrl: input.termsUrl, total, tax, transportFee, tip: input.tip, repeatMonths, lines, smsConsent: input.smsConsent,
+      currency: config.currency, termsUrl: config.termsUrl, termsVersion: config.termsVersion, total, tax, transportFee, tip: input.tip, repeatMonths, lines, smsConsent: input.smsConsent,
     }).returning();
     if (admin) await ensureBookingLink(tx, created);
     if (!card && !draft) {

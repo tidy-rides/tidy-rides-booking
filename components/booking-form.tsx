@@ -52,7 +52,7 @@ type BookingFormProps = {
   smsAvailable: boolean;
   admin?: boolean;
   stripeKey?: string;
-  config: { currency: string; scale: number; timeZone: string; termsUrl: string; useTermsDialog: boolean; taxBasisPoints: number };
+  config: { currency: string; scale: number; timeZone: string; termsUrl: string; termsVersion: string; privacyUrl: string; useTermsDialog: boolean; taxBasisPoints: number };
 };
 
 export function BookingForm(props: BookingFormProps) {
@@ -215,7 +215,7 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
           email: fields.get("email"), phone: normalizePhoneNumber(String(fields.get("phone") ?? "")), address: fields.get("address"),
           secondaryEmail: fields.get("secondaryEmail") || undefined, secondaryPhone: normalizePhoneNumber(String(fields.get("secondaryPhone") ?? "")) || undefined,
           apartment: fields.get("apartment") || undefined, notes: fields.get("notes"), smsConsent: fields.has("sms"),
-          termsAccepted: needsTerms && fields.has("terms"), termsUrl: config.termsUrl,
+          termsAccepted: needsTerms && fields.has("terms"), termsUrl: config.termsUrl, termsVersion: config.termsVersion,
           ...(admin ? { offlinePaid: paymentMethod === "cash" && offlinePaid } : {}),
         });
         requestBody.current = body;
@@ -442,9 +442,10 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
         {admin && paymentMethod === "cash" && <label className="booking-check"><input type="checkbox" checked={offlinePaid} onChange={(event) => setOfflinePaid(event.target.checked)} /> Payment already received (confirm booking now)</label>}
         {needsTerms && <fieldset className="booking-locked-details" disabled={submitting || Boolean(paymentIntentSecret)}>
           {admin && <p className="text-sm">Confirm that the customer has accepted the booking terms.</p>}
-          <BookingTermsDialog url={config.termsUrl} builtIn={config.useTermsDialog} accepted={acceptedTerms}
+          <BookingTermsDialog url={config.termsUrl} version={config.termsVersion} builtIn={config.useTermsDialog} accepted={acceptedTerms}
             onChange={(value) => { setAcceptedTerms(value); setError(""); }} />
         </fieldset>}
+        {!admin && <p className="text-sm">Read our <a href={config.privacyUrl} target="_blank" rel="noopener noreferrer" className="underline">Privacy Policy</a> (opens in a new tab).</p>}
         {admin ? <p>{paymentMethod === "card" ? "Reserve the slot and share the payment link. The customer accepts the terms and pays online." : offlinePaid ? "Confirm booking and record offline payment." : "Save a draft and reserve the slot until you record payment or cancel it."}</p> : !inlinePayment && <p>{paymentMethod === "cash" ? "Pay in cash when we pick up your items." : "Complete payment securely through Stripe Checkout in a new tab."}</p>}
         {!paymentIntentSecret && missingMakeModel && <p className="booking-error">Enter the make and model for every required item before booking.</p>}
         <Button type="submit" className="booking-submit" disabled={!selectedWindow || !items.length || submitting || (needsTerms && !acceptedTerms) ||

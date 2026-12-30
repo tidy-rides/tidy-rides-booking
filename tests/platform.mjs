@@ -143,7 +143,7 @@ const reservePort = createServer();
 const appPort = await listen(reservePort);
 await new Promise((resolve) => reservePort.close(resolve));
 const base = "http://127.0.0.1:" + appPort;
-const termsUrl = base + "/booking-terms/v2";
+const termsUrl = base + "/booking-terms/v3";
 const database = new PGlite();
 const socket = new PGLiteSocketServer({ db: database, host: "127.0.0.1", port: 0, maxConnections: 32 });
 let app, browser, pool;
@@ -319,7 +319,7 @@ try {
         unitExtras: Array.from({ length: quantity }, (_, i) => i === 0 ? [seedExtra.id] : []) }],
       expectedTotal: subtotal + Math.round(subtotal / 100) + tip, tip, name: "Pricing Fixture",
       email: "pricing@example.test", phone: "+15550000000", address: "100 Fixture Street", notes: "", smsConsent: false,
-      termsAccepted: true, termsUrl, paymentMethod: "card", checkoutMode: "intent" };
+      termsAccepted: true, termsUrl, termsVersion: "v3", paymentMethod: "card", checkoutMode: "intent" };
   };
   for (const [quantity, cleaning, tip] of [[1, 9000, 0], [2, 15500, 1000], [3, 21000, 1250], [4, 27000, 2000]]) {
     const data = pricingBooking(quantity, cleaning, tip);
@@ -341,6 +341,13 @@ try {
   await details(await book({ ...bad, expectedTotal: bad.expectedTotal - 1 }), 409);
   await details(await book({ ...bad, tip: -1 }), 400);
   await details(await book({ ...bad, termsUrl: base + "/booking-terms/v1" }), 409);
+  await details(await book({ ...bad, termsVersion: "v1" }), 409);
+  await details(await book({ ...bad, termsVersion: "v2", termsUrl: base + "/booking-terms/v2" }), 409);
+  const currentTermsHtml = await (await fetch(termsUrl)).text();
+  assert.match(currentTermsHtml, /Effective Date: November 23, 2026/);
+  assert.match(currentTermsHtml, /22\. Contact Information/);
+  const archivedTermsHtml = await (await fetch(base + "/booking-terms/v2")).text();
+  assert.match(archivedTermsHtml, /10\/14\/2025/);
   // Real portal API and durable assignment outbox, with simulated email/SMS/push providers.
   const contractor = randomUUID();
   const contractorEmail = "assignment-contractor@example.test";
@@ -652,31 +659,38 @@ try {
   const quote = await details(await pay({ action: "view" }), 200);
   assert.equal(quote.canPay, true);
   assert.equal(quote.total, cardData.expectedTotal);
+  assert.equal(quote.termsVersion, "v3");
+  assert.match(quote.privacyUrl, /\/privacy\//);
   assert.equal(quote.email, undefined);
   assert.equal(quote.address, undefined);
   assert.equal((await database.query("select terms_accepted_at from bookings where id=$1", [draftCard.id])).rows[0].terms_accepted_at, null);
   await details(await pay({ action: "start", termsAccepted: false }), 400);
+  await details(await pay({ action: "start", termsAccepted: true, termsVersion: "v1", termsUrl }), 409);
+  await details(await pay({ action: "start", termsAccepted: true, termsVersion: "v3", termsUrl: base + "/booking-terms/v1" }), 409);
   await details(await pay({ action: "view", token: randomBytes(32).toString("base64url") }), 404);
   assert.equal((await fetch(base + "/pay-booking")).status, 200);
-  const started = await details(await pay({ action: "start", termsAccepted: true }), 200);
+  const started = await details(await pay({ action: "start", termsAccepted: true, termsVersion: "v3", termsUrl }), 200);
   assert.match(started.clientSecret, /^pi_fixture_secret_/);
-  assert.deepEqual(await details(await pay({ action: "start", termsAccepted: true }), 200), started);
+  assert.deepEqual(await details(await pay({ action: "start", termsAccepted: true, termsVersion: "v3", termsUrl }), 200), started);
   const pendingIntent = [...intents.values()].find(intent => intent.metadata.bookingId === draftCard.id);
   assert.equal([...intents.values()].filter(intent => intent.metadata.bookingId === draftCard.id).length, 1);
   assert.equal(pendingIntent.amount, cardData.expectedTotal);
-  assert.ok((await database.query("select terms_accepted_at from bookings where id=$1", [draftCard.id])).rows[0].terms_accepted_at);
+  const acceptedDraft = (await database.query("select terms_accepted_at, terms_version, terms_url from bookings where id=$1", [draftCard.id])).rows[0];
+  assert.ok(acceptedDraft.terms_accepted_at);
+  assert.equal(acceptedDraft.terms_version, "v3");
+  assert.equal(acceptedDraft.terms_url, termsUrl);
   assert.equal((await runWorker()).status, 200);
   assert.equal((await details(await pay({ action: "view" }), 200)).canPay, true);
   await details(await manual(manualData("cash")), 409);
   await details(await post("/api/portal", { action: "cancel-draft", bookingId: draftCard.id }, adminCookie), 200);
   assert.equal(pendingIntent.status, "canceled");
   assert.equal((await details(await pay({ action: "view" }), 200)).canPay, false);
-  await details(await pay({ action: "start", termsAccepted: true }), 409);
+  await details(await pay({ action: "start", termsAccepted: true, termsVersion: "v3", termsUrl }), 409);
 
   // After releasing a cancelled draft, book the same slot and confirm via signed Stripe webhook.
   const paidDraft = await details(await manual(manualData("card")), 201);
   const paidToken = paidDraft.paymentUrl.split("#")[1];
-  await details(await post("/api/pay-booking", { action: "start", token: paidToken, termsAccepted: true }), 200);
+  await details(await post("/api/pay-booking", { action: "start", token: paidToken, termsAccepted: true, termsVersion: "v3", termsUrl }), 200);
   const paidIntent = [...intents.values()].find(intent => intent.metadata.bookingId === paidDraft.id);
   paidIntent.status = "succeeded";
   paidIntent.amount_received = paidIntent.amount;
@@ -749,7 +763,7 @@ try {
     assert.equal(slots.length, 3);
     const reserveDaily = (windowId) => book({ requestId: randomUUID(), zip: "00503", serviceId: service, windowId,
       items: [{ id: item, quantity: 1 }], expectedTotal: 7575, name: "Daily Fixture", email,
-      phone: "+15550000000", address: "100 Fixture Street", notes: "", smsConsent: false, termsAccepted: true, termsUrl, paymentMethod: "cash" });
+      phone: "+15550000000", address: "100 Fixture Street", notes: "", smsConsent: false, termsAccepted: true, termsUrl, termsVersion: "v3", paymentMethod: "cash" });
     const first = await details(await reserveDaily(slots[0].id), 201);
     assert.equal((await lookup()).length, 0);
     await details(await reserveDaily(slots[1].id), 409);
@@ -931,12 +945,14 @@ try {
   assert.equal(mobile.url(), base + "/book");
   await mobile.getByRole("button", { name: "Save Booking" }).click();
   await mobile.getByRole("heading", { name: "Your booking is confirmed" }).waitFor();
-  const { rows: [cash] } = await database.query("select id, total, tax, terms_url, additional_contact, lines, phone from bookings where email = $1", [email]);
+  const { rows: [cash] } = await database.query("select id, total, tax, terms_url, terms_version, terms_accepted_at, additional_contact, lines, phone from bookings where email = $1", [email]);
   assert.equal(cash.total, 18180);
   assert.equal(cash.tax, 180);
   const extrasByUnit = cash.lines.filter((line) => line.attachedTo).map((line) => [line.id, line.attachedTo.unit]);
   assert.deepEqual(extrasByUnit, [[stain, 1], [odor, 1], [stain, 2]]);
   assert.equal(cash.terms_url, termsUrl);
+  assert.equal(cash.terms_version, "v3");
+  assert.ok(cash.terms_accepted_at);
   assert.equal(cash.phone, "+15550000000");
   assert.deepEqual(cash.additional_contact, { apartment: "4B" });
   const { rows: [customerConfirmation] } = await database.query("select body from notifications where booking_id=$1 and event='confirmed' and channel='email'", [cash.id]);
@@ -998,6 +1014,7 @@ try {
     const data = route.request().postDataJSON();
     assert.equal(data.checkoutMode, "intent");
     assert.equal(data.termsAccepted, true);
+    assert.equal(data.termsVersion, "v3");
     assert.equal(data.expectedTotal, 8625);
     assert.equal(data.tip, 1050);
     assert.equal(data.smsConsent, false);
@@ -1222,7 +1239,7 @@ try {
     requestId: randomUUID(), zip: "92626", serviceId: service, frequencyId: frequency, windowId: windows[2],
     items: [{ id: item, quantity: 1 }], extras: [], expectedTotal: 7575, name: "Card Fixture",
     email, phone: "+15550000000", address: "100 Fixture Street", notes: "", smsConsent: false,
-    termsAccepted: true, termsUrl, paymentMethod: "card",
+    termsAccepted: true, termsUrl, termsVersion: "v3", paymentMethod: "card",
   };
   await details(await book({ ...card, extras: [stain] }), 422);
   await details(await book({ ...card, items: [{ id: item, quantity: 1, unitExtras: [[stain, stain]] }] }), 422);
