@@ -244,3 +244,6 @@
   .booking-branded .booking-section h2 { font-size: 23px; }
   .booking-branded .booking-card { border-radius: 16px; }
 }
+
+.booking-branded .booking-intro .booking-contact { color: var(--color-ink); font-weight: 600; }
+.booking-contact a { text-decoration: underline; text-underline-offset: 3px; }

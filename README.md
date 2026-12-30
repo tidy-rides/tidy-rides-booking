@@ -39,7 +39,7 @@ Share `/employee/install` with contractors; `#android` and `#ios` link to the re
 
 
 ### Updating legal documents
-- The built-in `/booking-terms/v2` and `/booking-terms/v1` are historical, immutable versions. Do not edit either in place.
-- Publish approved new terms at a new permanent versioned URL on the marketing website, then configure `BOOKING_TERMS_URL` and `BOOKING_TERMS_VERSION` to that exact document (for example, a version ending in `/terms/v3/` and version `v3`). Keep older URLs live for records. External terms and the Privacy Policy open in a new tab; the built-in terms open in a modal.
-- Set `BOOKING_PRIVACY_URL` to the published approved policy. Booking records store the server-side acceptance timestamp, URL and version; customer payment links retain the draft's original terms. Pre-existing unknown versions remain null rather than being guessed.
+- The current built-in `/booking-terms/v3` contains the client-supplied Terms & Conditions effective November 23, 2026. Historic `/booking-terms/v2` and `/booking-terms/v1` remain immutable. Do not edit any version in place.
+- Publish approved new terms at a new permanent versioned URL on the marketing website, then configure `BOOKING_TERMS_URL` and `BOOKING_TERMS_VERSION` to that exact document (for example, a version ending in `/terms/v4/` and version `v4`). Keep older URLs live for records. External terms and the Privacy Policy open in a new tab; the built-in terms open in a modal.
+- Leave `BOOKING_TERMS_URL` empty to use the current built-in v3; review existing Netlify overrides before deployment. Set `BOOKING_PRIVACY_URL` to the published approved policy. Booking records store the server-side acceptance timestamp, URL and version; customer payment links retain the draft's original terms. Pre-existing unknown versions remain null rather than being guessed.
 - Run the new Drizzle migration against the intended database before deploying code. The admin bookings page shows acceptance date/time (UTC) and the recorded version.

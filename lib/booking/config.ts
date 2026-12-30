@@ -15,8 +15,8 @@ export function bookingConfig() {
   const timeZone = process.env.BOOKING_TIME_ZONE;
   const externalTermsUrl = process.env.BOOKING_TERMS_URL?.trim();
   const origin = appOrigin();
-  const termsUrl = externalTermsUrl || (origin && origin + "/booking-terms/v2");
-  const termsVersion = externalTermsUrl ? process.env.BOOKING_TERMS_VERSION?.trim() || termsVersionFromUrl(externalTermsUrl) : "v2";
+  const termsUrl = externalTermsUrl || (origin && origin + "/booking-terms/v3");
+  const termsVersion = externalTermsUrl ? process.env.BOOKING_TERMS_VERSION?.trim() || termsVersionFromUrl(externalTermsUrl) : "v3";
   const privacyUrl = bookingPrivacyUrl();
   if (!termsVersion || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(termsVersion)) return null;
   const taxBasisPoints = Number(process.env.BOOKING_TAX_BASIS_POINTS ?? "0");

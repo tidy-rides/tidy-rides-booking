@@ -1,5 +1,5 @@
 {
-  "id": "1bd9b4b5-3b77-4d33-8ed4-afd6e870bc8c",
+  "id": "63a25a2b-0bb8-46a8-8035-d7ebd0ac9a1a",
   "prevId": "7caeb804-ef24-464c-b6ab-4696dec454aa",
   "version": "7",
   "dialect": "postgresql",
@@ -369,12 +369,6 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
-        },
-        "terms_version": {
-          "name": "terms_version",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
         },
         "sms_consent": {
           "name": "sms_consent",
@@ -1170,6 +1164,74 @@
         "contractor_zip_format": {
           "name": "contractor_zip_format",
           "value": "\"contractor_zips\".\"zip\" ~ '^[0-9]{5}$' and \"contractor_zips\".\"zip\" <> '00000'"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.daily_availability": {
+      "name": "daily_availability",
+      "schema": "",
+      "columns": {
+        "employee_id": {
+          "name": "employee_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "day": {
+          "name": "day",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "hour_mask": {
+          "name": "hour_mask",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "max_bookings": {
+          "name": "max_bookings",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "daily_availability_employee_id_users_id_fk": {
+          "name": "daily_availability_employee_id_users_id_fk",
+          "tableFrom": "daily_availability",
+          "tableTo": "users",
+          "columnsFrom": [
+            "employee_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "daily_availability_employee_id_day_pk": {
+          "name": "daily_availability_employee_id_day_pk",
+          "columns": [
+            "employee_id",
+            "day"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "daily_availability_hours": {
+          "name": "daily_availability_hours",
+          "value": "\"daily_availability\".\"hour_mask\" between 0 and 16383"
+        },
+        "daily_availability_capacity": {
+          "name": "daily_availability_capacity",
+          "value": "\"daily_availability\".\"max_bookings\" in (1, 2)"
         }
       },
       "isRLSEnabled": false

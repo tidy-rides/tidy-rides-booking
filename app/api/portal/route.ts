@@ -1,3 +1,4 @@
+import { dropoffAt } from "@/lib/booking/appointment-times";
 import { z } from "zod";
 import { currentUser } from "@/lib/auth/session";
 import { appOrigin } from "@/lib/integrations/providers";
@@ -12,7 +13,7 @@ export async function GET(request: Request) {
   if (!page.success) return Response.json({ error: "Invalid page." }, { status: 400, headers: privateHeaders });
   const rows = await portalBookings(user, 50, (page.data - 1) * 50);
   return Response.json(rows.map(({ booking, window }) => ({
-    id: booking.id, status: booking.status, jobStep: booking.jobStep, startsAt: window.startsAt, endsAt: window.endsAt,
+    id: booking.id, status: booking.status, jobStep: booking.jobStep, startsAt: window.startsAt, endsAt: dropoffAt(window.startsAt), pickup: window.startsAt, dropoff: dropoffAt(window.startsAt), pickupSlotEndsAt: window.endsAt,
     lines: booking.lines,
     ...(user.role !== "employee" ? { total: booking.total, currency: booking.currency, paymentMethod: booking.paymentMethod, paymentStatus: booking.paymentStatus, paidAt: booking.paidAt, refundedAmount: booking.refundedAmount } : {}),
     ...(user.role !== "customer" ? { name: booking.name, address: booking.address, zip: booking.serviceZip ?? window.zip, phone: booking.phone, notes: booking.notes } : {}),

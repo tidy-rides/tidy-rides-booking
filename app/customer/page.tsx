@@ -1,3 +1,4 @@
+import { appointmentTimeLabel } from "@/lib/booking/appointment-times";
 import { desc, inArray } from "drizzle-orm";
 import { requireRole } from "@/lib/auth/session";
 import { getDb } from "@/lib/db";
@@ -6,7 +7,7 @@ import { listWindows } from "@/lib/booking/service";
 import { portalBookings } from "@/lib/portal/operations";
 import { BookingCard } from "@/components/portal/booking";
 import { OperationForm } from "@/components/portal/form";
-import { Panel, Pagination, Portal, Input, Select, displayStatus, pageNumber, rangeLabel } from "@/components/portal/shared";
+import { Panel, Pagination, Portal, Input, Select, displayStatus, pageNumber } from "@/components/portal/shared";
 
 export default async function Page({ searchParams }: { searchParams: Promise<{ page?: string }> }) {
   const user = await requireRole("customer");
@@ -30,7 +31,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ p
           <input type="hidden" name="bookingId" value={booking.id} />
           <Select label="Requested change" name="windowId">
             <option value="">Cancel appointment</option>
-            {alternatives.map((item) => <option value={item.id} key={item.id}>Move to {rangeLabel(item.startsAt, item.endsAt)}</option>)}
+            {alternatives.map((item) => <option value={item.id} key={item.id}>Move pickup to {appointmentTimeLabel(item.startsAt)}</option>)}
           </Select>
           <Input name="reason" label="Reason" required maxLength={500} />
         </OperationForm>

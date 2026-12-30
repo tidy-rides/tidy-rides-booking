@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { catalog as catalogTable } from "@/lib/db/schema";
 import { normalizePhoneNumber } from "@/lib/booking/phone";
-import { itemTotal, maxTip, taxFor } from "@/lib/booking/price";
+import { itemTotal, maxTip, taxFor, tipForPercentage } from "@/lib/booking/price";
 import { BookingTermsDialog } from "./booking-terms-dialog";
 import { BookingCalendar } from "./booking-calendar";
 import { BookingIcon } from "./booking-icons";
@@ -15,7 +15,8 @@ import { bookingStripeAppearance } from "@/lib/integrations/stripe-appearance";
 
 type Catalog = readonly (typeof catalogTable.$inferSelect)[];
 type ItemUnit = { extras: string[]; makeModel: string };
-type Window = { id: string; startsAt: string; endsAt: string };
+type Window = { id: string; startsAt: string; dropoff: string };
+const publicTipPercentages = [0, 15, 20] as const;
 const itemIcons: Record<string, string> = {
   "Infant Car Seat": "seat", "Convertible Car Seat": "seat", "Booster Seat": "seat",
   "Doona": "stroller", "Single Stroller": "stroller", "Double Stroller": "stroller", "Stroller Bassinet": "stroller",
@@ -91,11 +92,10 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
   const [checkedKey, setCheckedKey] = useState("");
   const [checking, setChecking] = useState(false);
   const [itemUnits, setItemUnits] = useState<Record<string, ItemUnit[]>>({});
-  const [tipChoice, setTipChoice] = useState<number | "custom">(0);
+  const [tipChoice, setTipChoice] = useState<number | "custom">(admin ? 0 : 15);
   const [customTip, setCustomTip] = useState("");
   const rawTip = Number(customTip) * config.scale;
   const validCustomTip = customTip.trim() !== "" && Number.isFinite(rawTip) && rawTip >= 0 && rawTip <= maxTip && Math.abs(rawTip - Math.round(rawTip)) < 1e-6;
-  const tip = tipChoice === "custom" ? (validCustomTip ? Math.round(rawTip) : 0) : tipChoice;
   const [requestId, setRequestId] = useState<string>();
   const [reference, setReference] = useState<string>();
   const [paymentMethod, setPaymentMethod] = useState<"cash" | "card">(methods.card ? "card" : "cash");
@@ -129,8 +129,13 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
     extra: catalogById.get(id)!,
     item: item.name + (item.quantity > 1 ? " " + (index + 1) : ""),
   }))));
-  const subtotal = service.price + items.reduce((sum, item) => sum + item.total, 0)
+  const cleaningSubtotal = items.reduce((sum, item) => sum + item.total, 0)
     + attachedExtras.reduce((sum, { extra }) => sum + extra.price, 0);
+  const subtotal = service.price + cleaningSubtotal;
+  const tip = tipChoice === "custom" ? (validCustomTip ? Math.round(rawTip) : 0)
+    : admin ? tipChoice : tipForPercentage(cleaningSubtotal, tipChoice);
+  const missingMakeModel = items.some((item) => item.requiresMakeModel && item.units.some((unit) => !unit.makeModel.trim()));
+  const invalidTip = tipChoice === "custom" ? !validCustomTip : tip > maxTip;
   const tax = taxFor(subtotal, config.taxBasisPoints);
   const total = subtotal + tax + tip;
   const elementsAmount = items.length && total > 0 ? total : initialAmount;
@@ -147,8 +152,8 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
     hour: "numeric", minute: "2-digit", timeZoneName: "short",
   });
   const time = new Intl.DateTimeFormat("en-US", { timeZone: config.timeZone, hour: "numeric", minute: "2-digit" });
-  const labelTime = (window: Window) => time.format(new Date(window.startsAt)) + " – " + time.format(new Date(window.endsAt));
-  const labelWindow = (window: Window) => date.formatRange(new Date(window.startsAt), new Date(window.endsAt));
+  const labelTime = (window: Window) => time.format(new Date(window.startsAt));
+  const labelWindow = (window: Window) => date.format(new Date(window.startsAt));
 
   async function checkAvailability() {
     setChecking(true);
@@ -181,9 +186,8 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
     event.preventDefault();
     if (!selectedWindow || submittingRef.current || paymentSubmitted || !items.length) return;
     const fields = new FormData(event.currentTarget);
-    if (!paymentIntentSecret && (items.some((item) => item.requiresMakeModel && item.units.some((unit) => !unit.makeModel.trim())) ||
-      (tipChoice === "custom" && !validCustomTip))) {
-      setError("Enter each required make and model and a valid tip amount.");
+    if (!paymentIntentSecret && (missingMakeModel || invalidTip)) {
+      setError(missingMakeModel ? "Enter the make and model for every selected item." : "Enter a valid tip amount.");
       return;
     }
     if (!paymentIntentSecret && needsTerms && !fields.has("terms")) {
@@ -256,7 +260,7 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
 
   if (adminResult) return <section className="grid gap-4 rounded-xl border border-edge bg-white p-6">
     <h2 className="text-xl font-semibold">{adminResult.status === "confirmed" ? "Booking confirmed" : "Draft saved — appointment reserved"}</h2>
-    <p>{selectedWindow && labelWindow(selectedWindow)} · {formatPrice(total)}</p>
+    <p>{selectedWindow && <>Pickup: {labelWindow(selectedWindow)} · Drop-off: {date.format(new Date(selectedWindow.dropoff))} · </>}{formatPrice(total)}</p>
     <p className="break-all text-sm">Reference: {adminResult.id}</p>
     {adminResult.paymentUrl && <PrivateLink url={adminResult.paymentUrl} label="Customer payment link" />}
     <PrivateLink url={adminResult.managementUrl} label="Customer reschedule / cancel link" />
@@ -274,7 +278,7 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
 
   if (reference && !paymentIntentSecret && !paymentSubmitted) return <section className="rounded-xl border border-edge bg-white p-6" role="status">
     <h2 className="text-xl font-semibold">Your booking is confirmed</h2>
-    <p className="mt-2">{selectedWindow && labelWindow(selectedWindow)}</p>
+    {selectedWindow && <div className="mt-2"><p>Pickup: {labelWindow(selectedWindow)}</p><p>Drop-off: {date.format(new Date(selectedWindow.dropoff))}</p></div>}
     <p>Booking reference <strong className="break-all">{reference}</strong></p>
     <p>{paymentMethod === "cash" ? "Cash due on pickup" : "Total paid"} <strong>{formatPrice(total)}</strong></p>
   </section>;
@@ -338,10 +342,10 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
               <legend>{label}</legend>
               {item.requiresMakeModel && <div className="mb-3">
                 <div className="flex items-center gap-2">
-                  <label htmlFor={item.id + "-model-" + index}>Make and model of car seat/stroller</label>
+                  <label htmlFor={item.id + "-model-" + index}>Make and model of car seat/stroller <span className="font-semibold">(required)</span></label>
                   <MakeModelHelp />
                 </div>
-                <input id={item.id + "-model-" + index} className="booking-input mt-1 w-full" required maxLength={200}
+                <input id={item.id + "-model-" + index} className="booking-input mt-1 w-full" required pattern={".*\\S.*"} maxLength={200}
                   placeholder="e.g. Graco Extend2Fit" value={selected.makeModel}
                   onChange={(event) => setItemUnits((current) => ({ ...current, [item.id]: current[item.id].map((unit, i) =>
                     i === index ? { ...unit, makeModel: event.target.value } : unit) }))} />
@@ -360,11 +364,11 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
         </div>}
       </Section>
       <Section title="Pickup date and time">
-        <p>We will confirm your return date after pickup.</p>
+        <p>Your cleaned items will be dropped off at 9:00 AM the next day.{selectedWindow && <> Scheduled drop-off: {date.format(new Date(selectedWindow.dropoff))}.</>}</p>
         <p role="status">{checking ? "Checking appointment availability…" : selectionKey === checkedKey && covered ? availability : "Check availability with your ZIP code to see dates."}</p>
-        <BookingCalendar key={selectionKey} days={availableDays} value={day} onChange={(value) => { setDay(value); setWindow(""); }} />
+        <BookingCalendar key={selectionKey} days={availableDays} timeZone={config.timeZone} enabled={covered && selectionKey === checkedKey} value={day} onChange={(value) => { setDay(value); setWindow(""); }} />
         {day && <div className="booking-date-times">
-          <p>Select time</p>
+          <p>Select pickup time</p>
           <div className="booking-choices" role="group" aria-label="Appointment window">
             {visibleWindows.filter((window) => dateKey(window) === day).map((window) => (
               <button type="button" key={window.id} className="booking-choice booking-time" aria-pressed={windowId === window.id}
@@ -379,16 +383,16 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
             { name: "firstName", label: "First name", type: "text", autocomplete: "given-name", placeholder: "Ex: James", max: 79, required: true },
             { name: "lastName", label: "Last name", type: "text", autocomplete: "family-name", placeholder: "Ex: Lee", max: 79, required: true },
             { name: "email", label: "Email address", type: "email", autocomplete: "email", placeholder: "Ex: example@xyz.com", max: 254, required: true },
-            { name: "secondaryEmail", label: "Secondary email address", type: "email", placeholder: "Ex: example@xyz.com", max: 254 },
+            ...(admin ? [{ name: "secondaryEmail", label: "Secondary email address", type: "email", placeholder: "Ex: example@xyz.com", max: 254 }] : []),
             { name: "phone", label: "Phone no", type: "tel", autocomplete: "tel", placeholder: "(555) 123-4567", max: 32, required: true },
-            { name: "secondaryPhone", label: "Secondary phone no", type: "tel", placeholder: "(555) 123-4567", max: 32 },
+            ...(admin ? [{ name: "secondaryPhone", label: "Secondary phone no", type: "tel", placeholder: "(555) 123-4567", max: 32 }] : []),
           ].map((field) => <label key={field.name}>{field.label}
             <input required={field.required} name={field.name} type={field.type} autoComplete={field.autocomplete} placeholder={field.placeholder}
               maxLength={field.max} className="booking-input"
               onBlur={field.type === "tel" ? (event) => { event.currentTarget.value = normalizePhoneNumber(event.currentTarget.value); } : undefined} />
           </label>)}
         </div>
-        {smsAvailable && <label className="booking-check"><input type="checkbox" name="sms" /> {admin ? "Customer has consented to receive booking updates by SMS." : "Send booking updates by SMS."} US numbers automatically use +1; include a country code for other countries. Message frequency varies; message and data rates may apply. Reply STOP to opt out or HELP for help.</label>}
+        {smsAvailable && <label className="booking-check"><input type="checkbox" name="sms" defaultChecked={!admin} /> {admin ? "Customer has consented to receive booking updates by SMS." : "Send booking updates by SMS. (Recommended; if unchecked, booking updates will be sent by email only.)"} US numbers automatically use +1; include a country code for other countries. Message frequency varies; message and data rates may apply. Reply STOP to opt out or HELP for help.</label>}
         <div className="booking-address">
           <label>Pickup and delivery address<input name="address" required maxLength={500} autoComplete="street-address" placeholder="Type address" className="booking-input" /></label>
           <label>Apt / Suite<input name="apartment" maxLength={80} autoComplete="address-line2" placeholder="#" className="booking-input" /></label>
@@ -400,16 +404,18 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
         </label>
       </Section>
       <Section title="Tip your contractor">
-        <p>Optional. Your entire tip goes to your contractor.</p>
+        <p>Optional. Your entire tip goes to your contractor.{!admin && " Percentage tips are based on cleaning and extras, before transport and tax."}</p>
         <div className="booking-choices" role="group" aria-label="Tip amount">
-          {[0, ...service.tipPresets].map((amount) => <button type="button" key={amount} className="booking-choice" aria-pressed={tipChoice === amount}
-            onClick={() => setTipChoice(amount)}>{amount === 0 ? "No tip" : formatPrice(amount)}</button>)}
+          {(admin ? [0, ...service.tipPresets] : publicTipPercentages).map((amount) => <button type="button" key={amount} className="booking-choice" aria-pressed={tipChoice === amount}
+            onClick={() => setTipChoice(amount)}>{amount === 0 ? "No tip" : admin ? formatPrice(amount) : amount + "%"}</button>)}
           <button type="button" className="booking-choice" aria-pressed={tipChoice === "custom"} onClick={() => setTipChoice("custom")}>Custom tip</button>
         </div>
         {tipChoice === "custom" && <label className="mt-3 block">Custom tip ({config.currency})
           <input className="booking-input mt-1 w-full" type="number" inputMode="decimal" required min={0} max={maxTip / config.scale} step={1 / config.scale}
             value={customTip} onChange={(event) => setCustomTip(event.target.value)} />
         </label>}
+        {!admin && !invalidTip && <p className="mt-3">Selected tip: <strong>{formatPrice(tip)}</strong></p>}
+        {tipChoice !== "custom" && invalidTip && <p role="alert" className="booking-error">Choose a custom tip up to {formatPrice(maxTip)}.</p>}
       </Section>
       </fieldset>
       <Section title="Payment information">
@@ -441,8 +447,9 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
         </fieldset>}
         {!admin && <p className="text-sm">Read our <a href={config.privacyUrl} target="_blank" rel="noopener noreferrer" className="underline">Privacy Policy</a> (opens in a new tab).</p>}
         {admin ? <p>{paymentMethod === "card" ? "Reserve the slot and share the payment link. The customer accepts the terms and pays online." : offlinePaid ? "Confirm booking and record offline payment." : "Save a draft and reserve the slot until you record payment or cancel it."}</p> : !inlinePayment && <p>{paymentMethod === "cash" ? "Pay in cash when we pick up your items." : "Complete payment securely through Stripe Checkout in a new tab."}</p>}
+        {!paymentIntentSecret && missingMakeModel && <p className="booking-error">Enter the make and model for every required item before booking.</p>}
         <Button type="submit" className="booking-submit" disabled={!selectedWindow || !items.length || submitting || (needsTerms && !acceptedTerms) ||
-          (inlinePayment && (!stripe || !cardComplete || !cardReady))}>
+          (!paymentIntentSecret && (missingMakeModel || invalidTip)) || (inlinePayment && (!stripe || !cardComplete || !cardReady))}>
           {submitting ? "Processing…" : admin ? (paymentMethod === "cash" && offlinePaid ? "Confirm booking" : "Save draft booking") : inlinePayment ? "Book and pay " + formatPrice(total) : "Save Booking"}
         </Button>
         {error && <p role="alert" className="booking-error">{error}</p>}

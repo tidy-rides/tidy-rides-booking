@@ -60,6 +60,18 @@ export const availabilityExceptions = pgTable("availability_exceptions", {
       and ${t.startMinute} between 0 and 1439 and ${t.endMinute} > ${t.startMinute} and ${t.endMinute} <= ${t.startMinute} + 1440)`),
 ]);
 
+// A date-specific schedule overrides recurring and one-off availability for that local day.
+export const dailyAvailability = pgTable("daily_availability", {
+  employeeId: uuid("employee_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  day: date().notNull(),
+  hourMask: integer("hour_mask").notNull(),
+  maxBookings: integer("max_bookings").notNull(),
+}, (t) => [
+  primaryKey({ columns: [t.employeeId, t.day] }),
+  check("daily_availability_hours", sql`${t.hourMask} between 0 and 16383`),
+  check("daily_availability_capacity", sql`${t.maxBookings} in (1, 2)`),
+]);
+
 export const changeStatus = pgEnum("change_status", ["pending", "approved", "declined"]);
 export const changes = pgTable("booking_changes", {
   id: uuid().defaultRandom().primaryKey(),

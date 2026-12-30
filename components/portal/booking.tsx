@@ -1,9 +1,10 @@
+import { appointmentTimeLabel, dropoffAt } from "@/lib/booking/appointment-times";
 import type { ReactNode } from "react";
 import type { appointmentWindows, bookings } from "@/lib/db/schema";
 import { jobSteps, pickupPhotoStep } from "@/lib/booking/progress";
 import { PickupPhoto } from "./pickup-photo";
 import { OperationForm } from "./form";
-import { displayStatus, moneyLabel, rangeLabel } from "./shared";
+import { displayStatus, moneyLabel } from "./shared";
 
 export function BookingCard({ booking, window, showContact, showPayment, children }: {
   booking: typeof bookings.$inferSelect; window: typeof appointmentWindows.$inferSelect;
@@ -11,9 +12,10 @@ export function BookingCard({ booking, window, showContact, showPayment, childre
 }) {
   return <article className="grid gap-3 border-t border-edge py-4 first:border-t-0">
     <div className="flex flex-wrap items-baseline justify-between gap-2">
-      <h3 className="text-lg font-semibold">{rangeLabel(window.startsAt, window.endsAt)}</h3>
+      <h3 className="text-lg font-semibold">Pick-up: {appointmentTimeLabel(window.startsAt)}</h3>
       <span className="rounded-full bg-cream px-3 py-1 text-sm font-medium">{jobSteps[booking.jobStep - 1]?.label ?? (booking.adminCreated && booking.status === "awaiting_payment" ? "Draft — pending payment" : displayStatus(booking.status))}</span>
     </div>
+    <p className="text-sm font-medium">Drop-off: {appointmentTimeLabel(dropoffAt(window.startsAt))}</p>
     <p className="text-sm text-muted">Reference <span className="break-all">{booking.id}</span></p>
     <ul className="grid gap-1 text-sm">
       {booking.lines.map((line) => <li key={line.attachedTo ? line.attachedTo.itemId + ":" + line.attachedTo.unit + ":" + line.id : line.id}>

@@ -11,12 +11,19 @@ import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { chromium } from "playwright";
 import pg from "pg";
 import { generateVAPIDKeys } from "web-push";
-import { contractorPayout, minorAmount } from "../lib/booking/price.ts";
+import { contractorPayout, minorAmount, tipForPercentage } from "../lib/booking/price.ts";
 
 assert.equal(minorAmount("155.25", 100), 15525);
+assert.equal(tipForPercentage(17500, 15), 2625);
+assert.equal(tipForPercentage(17500, 20), 3500);
+assert.equal(tipForPercentage(999, 15), 150);
+assert.equal(tipForPercentage(0, 15), 0);
 assert.equal(minorAmount("155.251", 100), undefined);
 assert.equal(contractorPayout({ total: 22965, tax: 215, transportFee: 4000, tip: 1250 }, 5000), 14000);
 assert.equal(contractorPayout({ total: 18180, tax: 180, transportFee: null, tip: 0 }, 5000), 9090);
+
+import { dropoffAt } from "../lib/booking/appointment-times.ts";
+import { calendarDateTime } from "../lib/booking/calendar-export.ts";
 
 const allowedParent = "https://booking-parent.example.test";
 const build = spawnSync(process.execPath, ["node_modules/next/dist/bin/next", "build"], {
@@ -136,7 +143,7 @@ const reservePort = createServer();
 const appPort = await listen(reservePort);
 await new Promise((resolve) => reservePort.close(resolve));
 const base = "http://127.0.0.1:" + appPort;
-const termsUrl = base + "/booking-terms/v2";
+const termsUrl = base + "/booking-terms/v3";
 const database = new PGlite();
 const socket = new PGLiteSocketServer({ db: database, host: "127.0.0.1", port: 0, maxConnections: 32 });
 let app, browser, pool;
@@ -312,7 +319,7 @@ try {
         unitExtras: Array.from({ length: quantity }, (_, i) => i === 0 ? [seedExtra.id] : []) }],
       expectedTotal: subtotal + Math.round(subtotal / 100) + tip, tip, name: "Pricing Fixture",
       email: "pricing@example.test", phone: "+15550000000", address: "100 Fixture Street", notes: "", smsConsent: false,
-      termsAccepted: true, termsUrl, termsVersion: "v2", paymentMethod: "card", checkoutMode: "intent" };
+      termsAccepted: true, termsUrl, termsVersion: "v3", paymentMethod: "card", checkoutMode: "intent" };
   };
   for (const [quantity, cleaning, tip] of [[1, 9000, 0], [2, 15500, 1000], [3, 21000, 1250], [4, 27000, 2000]]) {
     const data = pricingBooking(quantity, cleaning, tip);
@@ -330,10 +337,17 @@ try {
   const bad = pricingBooking(2, 15500);
   await details(await book({ ...bad, items: [{ ...bad.items[0], makeModels: ["only one"] }] }), 422);
   await details(await book({ ...bad, items: [{ ...bad.items[0], makeModels: undefined }] }), 422);
+  await details(await book({ ...bad, items: [{ ...bad.items[0], makeModels: ["   ", "Model B"] }] }), 400);
   await details(await book({ ...bad, expectedTotal: bad.expectedTotal - 1 }), 409);
   await details(await book({ ...bad, tip: -1 }), 400);
   await details(await book({ ...bad, termsUrl: base + "/booking-terms/v1" }), 409);
   await details(await book({ ...bad, termsVersion: "v1" }), 409);
+  await details(await book({ ...bad, termsVersion: "v2", termsUrl: base + "/booking-terms/v2" }), 409);
+  const currentTermsHtml = await (await fetch(termsUrl)).text();
+  assert.match(currentTermsHtml, /Effective Date: November 23, 2026/);
+  assert.match(currentTermsHtml, /22\. Contact Information/);
+  const archivedTermsHtml = await (await fetch(base + "/booking-terms/v2")).text();
+  assert.match(archivedTermsHtml, /10\/14\/2025/);
   // Real portal API and durable assignment outbox, with simulated email/SMS/push providers.
   const contractor = randomUUID();
   const contractorEmail = "assignment-contractor@example.test";
@@ -396,6 +410,8 @@ try {
   const view = await details(await manage({ action: "view" }), 200);
   assert.equal(view.reference, assigned.id);
   assert.equal(view.canChange, true);
+  assert.equal(view.dropoff, dropoffAt(new Date(view.pickup), env.BOOKING_TIME_ZONE).toISOString());
+  assert.match(confirmations[0].body, /9:00 AM P[DS]T/);
   assert.equal(view.email, undefined);
   assert.equal(view.address, undefined);
   await details(await manage({ action: "view", token: randomBytes(32).toString("base64url") }), 404);
@@ -411,7 +427,9 @@ try {
   await details(await manage({ action: "change", windowId: "", reason: "Duplicate" }), 409);
   const { rows: [request] } = await database.query("select id from booking_changes where booking_id=$1", [assigned.id]);
   await details(await post("/api/portal", { action: "decision", id: request.id, decision: "approved" }, adminCookie), 200);
-  assert.ok(Math.abs(Date.parse((await details(await manage({ action: "view" }), 200)).pickup) - Date.parse(day(18))) < 30000);
+  const rescheduledView = await details(await manage({ action: "view" }), 200);
+  assert.ok(Math.abs(Date.parse(rescheduledView.pickup) - Date.parse(day(18))) < 30000);
+  assert.equal(rescheduledView.dropoff, dropoffAt(new Date(rescheduledView.pickup), env.BOOKING_TIME_ZONE).toISOString());
   const { rows: versions } = await database.query("select distinct event from notifications where booking_id=$1 and event like 'reminder/hour/%' order by event", [assigned.id]);
   assert.deepEqual(versions.map((row) => row.event), ["reminder/hour/0", "reminder/hour/1"]);
   // Deliver old due reminders, which must be suppressed; deliver the rescheduled reminder with the latest name.
@@ -441,7 +459,7 @@ try {
   assert.ok(review.every(row => new Date(row.available_at) > new Date() && row.body.includes("Tidy+Rides+LLC")));
   assert.equal((await details(await manage({ action: "view" }), 200)).canChange, false);
   await details(await manage({ action: "change", windowId: "", reason: "Too late" }), 409);
-  await database.query("update appointment_windows set starts_at=now()-interval '32 days', ends_at=now()-interval '31 days' where id=$1", [targetWindow]);
+  await database.query("update appointment_windows set starts_at=now()-interval '33 days', ends_at=now()-interval '32 days' where id=$1", [targetWindow]);
   await details(await manage({ action: "view" }), 404);
   await database.query("delete from booking_changes where booking_id=$1", [assigned.id]);
   console.log("Passed branded confirmation, scoped management link, reschedule, cancellation request, reminder suppression, provider name and review scheduling.");
@@ -568,14 +586,24 @@ try {
   const recurringEmployeePage = await fetch(base + "/employee?month=" + calendarMonth, { headers: { cookie: recurringCookie } });
   assert.equal(recurringEmployeePage.status, 200);
   const recurringHtml = await recurringEmployeePage.text();
-  assert.match(recurringHtml, /Weekly availability/);
+  assert.match(recurringHtml, /Availability for /);
   assert.match(recurringHtml, /Availability exceptions/);
   const recurringAdminPage = await fetch(base + "/admin?module=schedule&contractor=" + recurringId + "&month=" + calendarMonth, { headers: { cookie: adminCookie } });
   assert.equal(recurringAdminPage.status, 200);
-  assert.match(await recurringAdminPage.text(), /recurring@example.test · Weekly/);
+  assert.match(await recurringAdminPage.text(), /Availability for /);
   const filteredWindows = await fetch(base + "/admin?module=windows&contractor=" + recurringId + "&month=" + calendarMonth, { headers: { cookie: adminCookie } });
   assert.equal(filteredWindows.status, 200);
   assert.match(await filteredWindows.text(), new RegExp(recurringWindow));
+  const testDailyDate = scheduleDay.add({ days: 7 }).toString();
+  const dailyChange = { action: "daily-availability", day: testDailyDate, hours: [7, 10, 20], maxBookings: 2 };
+  await details(await post("/api/portal", { ...dailyChange, employeeId: recurringId }, otherEmployeeCookie), 403);
+  await details(await post("/api/portal", { ...dailyChange, hours: [6] }, recurringCookie), 400);
+  await details(await post("/api/portal", dailyChange, recurringCookie), 200);
+  const { rows: [dailyRecord] } = await database.query("select hour_mask,max_bookings from daily_availability where employee_id=$1 and day=$2", [recurringId, testDailyDate]);
+  assert.deepEqual(dailyRecord, { hour_mask: (1 | (1 << 3) | (1 << 13)), max_bookings: 2 });
+  await details(await post("/api/portal", { action: "add-contractor-zips", employeeId: recurringId, zips: "00509" }, recurringCookie), 403);
+  await details(await post("/api/portal", { action: "add-contractor-zips", employeeId: recurringId, zips: "00509" }, adminCookie), 200);
+  await details(await post("/api/portal", { action: "remove-contractor-zip", employeeId: recurringId, zip: "00509" }, adminCookie), 200);
   await database.query("delete from notifications where booking_id=$1", [recurringBooking.id]);
   await database.query("delete from bookings where id=$1", [recurringBooking.id]);
   await database.query("delete from appointment_windows where id=$1", [recurringWindow]);
@@ -610,7 +638,8 @@ try {
   await details(await post("/api/portal", { action: "cash-received", bookingId: draftOffline.id }, adminCookie), 200);
   const { rows: [offlinePaid] } = await database.query("select status,payment_status from bookings where id=$1", [draftOffline.id]);
   assert.deepEqual(offlinePaid, { status: "confirmed", payment_status: "paid" });
-  const { rows: [offlineConfirmation] } = await database.query("select body from notifications where booking_id=$1 and event='confirmed'", [draftOffline.id]);
+  const { rows: [offlineConfirmation] } = await database.query("select body from notifications where booking_id=$1 and event='confirmed' and channel='email'", [draftOffline.id]);
+  assert.equal((await database.query("select count(*)::integer as count from notifications where booking_id=$1 and channel='sms'", [draftOffline.id])).rows[0].count, 0);
   assert.ok(offlineConfirmation.body.includes("#" + offlineToken));
   const adminBookingsPage = await fetch(base + "/admin?module=jobs", { headers: { cookie: adminCookie } });
   assert.match(await adminBookingsPage.text(), new RegExp("manage-booking#" + offlineToken));
@@ -630,25 +659,25 @@ try {
   const quote = await details(await pay({ action: "view" }), 200);
   assert.equal(quote.canPay, true);
   assert.equal(quote.total, cardData.expectedTotal);
-  assert.equal(quote.termsVersion, "v2");
+  assert.equal(quote.termsVersion, "v3");
   assert.match(quote.privacyUrl, /\/privacy\//);
   assert.equal(quote.email, undefined);
   assert.equal(quote.address, undefined);
   assert.equal((await database.query("select terms_accepted_at from bookings where id=$1", [draftCard.id])).rows[0].terms_accepted_at, null);
   await details(await pay({ action: "start", termsAccepted: false }), 400);
   await details(await pay({ action: "start", termsAccepted: true, termsVersion: "v1", termsUrl }), 409);
-  await details(await pay({ action: "start", termsAccepted: true, termsVersion: "v2", termsUrl: base + "/booking-terms/v1" }), 409);
+  await details(await pay({ action: "start", termsAccepted: true, termsVersion: "v3", termsUrl: base + "/booking-terms/v1" }), 409);
   await details(await pay({ action: "view", token: randomBytes(32).toString("base64url") }), 404);
   assert.equal((await fetch(base + "/pay-booking")).status, 200);
-  const started = await details(await pay({ action: "start", termsAccepted: true, termsVersion: "v2", termsUrl }), 200);
+  const started = await details(await pay({ action: "start", termsAccepted: true, termsVersion: "v3", termsUrl }), 200);
   assert.match(started.clientSecret, /^pi_fixture_secret_/);
-  assert.deepEqual(await details(await pay({ action: "start", termsAccepted: true, termsVersion: "v2", termsUrl }), 200), started);
+  assert.deepEqual(await details(await pay({ action: "start", termsAccepted: true, termsVersion: "v3", termsUrl }), 200), started);
   const pendingIntent = [...intents.values()].find(intent => intent.metadata.bookingId === draftCard.id);
   assert.equal([...intents.values()].filter(intent => intent.metadata.bookingId === draftCard.id).length, 1);
   assert.equal(pendingIntent.amount, cardData.expectedTotal);
   const acceptedDraft = (await database.query("select terms_accepted_at, terms_version, terms_url from bookings where id=$1", [draftCard.id])).rows[0];
   assert.ok(acceptedDraft.terms_accepted_at);
-  assert.equal(acceptedDraft.terms_version, "v2");
+  assert.equal(acceptedDraft.terms_version, "v3");
   assert.equal(acceptedDraft.terms_url, termsUrl);
   assert.equal((await runWorker()).status, 200);
   assert.equal((await details(await pay({ action: "view" }), 200)).canPay, true);
@@ -656,12 +685,12 @@ try {
   await details(await post("/api/portal", { action: "cancel-draft", bookingId: draftCard.id }, adminCookie), 200);
   assert.equal(pendingIntent.status, "canceled");
   assert.equal((await details(await pay({ action: "view" }), 200)).canPay, false);
-  await details(await pay({ action: "start", termsAccepted: true, termsVersion: "v2", termsUrl }), 409);
+  await details(await pay({ action: "start", termsAccepted: true, termsVersion: "v3", termsUrl }), 409);
 
   // After releasing a cancelled draft, book the same slot and confirm via signed Stripe webhook.
   const paidDraft = await details(await manual(manualData("card")), 201);
   const paidToken = paidDraft.paymentUrl.split("#")[1];
-  await details(await post("/api/pay-booking", { action: "start", token: paidToken, termsAccepted: true, termsVersion: "v2", termsUrl }), 200);
+  await details(await post("/api/pay-booking", { action: "start", token: paidToken, termsAccepted: true, termsVersion: "v3", termsUrl }), 200);
   const paidIntent = [...intents.values()].find(intent => intent.metadata.bookingId === paidDraft.id);
   paidIntent.status = "succeeded";
   paidIntent.amount_received = paidIntent.amount;
@@ -710,6 +739,52 @@ try {
   await database.query("delete from users where id=$1", [profileId]);
   console.log("Passed profile setting, employee-only password changes, current-password validation, admin email edit, and revoked sessions.");
 
+  if (process.env.TEST_PRICING_ONLY === "1") {
+    const stopped = new Promise((resolve) => app.once("exit", resolve));
+    app.kill();
+    await stopped;
+    app = spawn(process.execPath, ["--import", new URL("./fixtures/providers.mjs", import.meta.url).href,
+      "node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", String(appPort)], {
+      env: { ...env, BOOKING_STAFF_CAPACITY: "true" }, stdio: "inherit",
+    });
+    ready = false;
+    for (let attempt = 0; attempt < 60 && !ready; attempt++) {
+      try { ready = (await fetch(base + "/book")).ok; } catch { await wait(200); }
+    }
+    assert.ok(ready);
+    const dailyCookie = await auth(employee);
+    const targetDay = Temporal.Now.plainDateISO(zone).add({ days: 65 });
+    const daily = { action: "daily-availability", day: targetDay.toString(), hours: [7, 9, 20], maxBookings: 1 };
+    const edit = (data, cookie = dailyCookie) => post("/api/portal", data, cookie);
+    const lookup = async () => (await (await fetch(base + "/api/availability?zip=00503&serviceId=" + service)).json()).windows;
+    await details(await edit({ action: "add-contractor-zips", employeeId: employee, zips: "00503" }, adminCookie), 200);
+    await details(await edit(daily), 200);
+    const slots = await lookup();
+    assert.equal(slots.length, 3);
+    const reserveDaily = (windowId) => book({ requestId: randomUUID(), zip: "00503", serviceId: service, windowId,
+      items: [{ id: item, quantity: 1 }], expectedTotal: 7575, name: "Daily Fixture", email,
+      phone: "+15550000000", address: "100 Fixture Street", notes: "", smsConsent: false, termsAccepted: true, termsUrl, termsVersion: "v3", paymentMethod: "cash" });
+    const first = await details(await reserveDaily(slots[0].id), 201);
+    assert.equal((await lookup()).length, 0);
+    await details(await reserveDaily(slots[1].id), 409);
+    await details(await edit({ ...daily, maxBookings: 2 }), 200);
+    assert.equal((await lookup()).length, 2);
+    const second = await details(await reserveDaily(slots[1].id), 201);
+    assert.equal((await lookup()).length, 0);
+    await details(await edit(daily), 409);
+    await details(await edit({ ...daily, maxBookings: 2, hours: [20] }), 409);
+    await details(await edit({ action: "cancel", bookingId: second.id, reason: "Daily test" }, adminCookie), 200);
+    assert.equal((await lookup()).length, 2);
+    const calendarFile = await fetch(base + "/api/employee/calendar/" + first.id, { headers: { cookie: dailyCookie } });
+    assert.equal(calendarFile.status, 200);
+    const ics = await calendarFile.text();
+    assert.match(ics, /BEGIN:VCALENDAR/);
+    assert.match(ics, /SUMMARY:Tidy Rides drop-off/);
+    assert.ok(ics.includes("DTSTART:" + calendarDateTime(dropoffAt(new Date(slots[0].startsAt), env.BOOKING_TIME_ZONE))));
+    assert.equal((await fetch(base + "/api/employee/calendar/" + first.id, { headers: { cookie: adminCookie } })).status, 403);
+    console.log("Passed staffed hourly publication, daily capacity, cancellation, schedule protection and calendar export.");
+  }
+
   if (process.env.TEST_PRICING_ONLY !== "1") {
   const executablePath = process.env.BROWSER_EXECUTABLE ||
     ["C:/Program Files/Google/Chrome/Application/chrome.exe", "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"].find(existsSync);
@@ -739,17 +814,28 @@ try {
     assert.equal(brand.overflow, false);
   }
   await assertBookingBrand(pricingPage);
+  assert.equal(await pricingPage.getByRole("link", { name: "949 209 0293" }).getAttribute("href"), "tel:+19492090293");
+  assert.equal(await pricingPage.getByRole("link", { name: "text", exact: true }).getAttribute("href"), "sms:+19492090293");
+  assert.equal(await pricingPage.getByRole("button", { name: "15%", exact: true }).getAttribute("aria-pressed"), "true");
   const addSeat = pricingPage.getByRole("button", { name: "Add one Car Seat", exact: true });
   await addSeat.click();
   await addSeat.click();
   const seat1 = pricingPage.getByRole("group", { name: "Car Seat 1", exact: true });
   const seat2 = pricingPage.getByRole("group", { name: "Car Seat 2", exact: true });
   await seat1.getByLabel("Make and model of car seat/stroller").fill("Model A");
-  await seat2.getByLabel("Make and model of car seat/stroller").fill("Model B");
+  const model2 = seat2.getByLabel("Make and model of car seat/stroller");
+  assert.equal(await model2.evaluate((input) => input.checkValidity()), false);
+  await model2.fill("   ");
+  assert.equal(await model2.evaluate((input) => input.checkValidity()), false);
+  await model2.fill("Model B");
   assert.equal(await seat2.getByLabel("Make and model of car seat/stroller").getAttribute("required"), "");
   await seat1.getByRole("button", { name: "Why we ask for make and model" }).click();
   await seat1.getByRole("tooltip").waitFor();
   await seat1.getByLabel("Biohazard - urine, vomit, blowout").check();
+  const summary = pricingPage.getByRole("region", { name: "Booking summary" });
+  await summary.getByText("$243.40", { exact: true }).waitFor();
+  await pricingPage.getByRole("button", { name: "20%", exact: true }).click();
+  await summary.getByText("$252.15", { exact: true }).waitFor();
   await pricingPage.getByRole("button", { name: "Custom tip" }).click();
   await pricingPage.getByLabel("Custom tip (USD)").fill("12.50");
   await pricingPage.getByRole("region", { name: "Booking summary" }).getByText("$229.65", { exact: true }).waitFor();
@@ -790,7 +876,7 @@ try {
           };
         },
         async confirmPayment(options) {
-          if (options.elements.amount !== 7575 || !options.clientSecret.startsWith("pi_fixture_secret_")) {
+          if (options.elements.amount !== 8625 || !options.clientSecret.startsWith("pi_fixture_secret_")) {
             return { error: { message: "Wrong payment amount or intent" } };
           }
           return { paymentIntent: { status: "succeeded" } };
@@ -825,8 +911,16 @@ try {
   await mobile.getByText("Congrats! We are operating in your Area").waitFor();
   await mobile.getByText("Choose an available appointment below.").waitFor();
   await mobile.getByRole("button", { name: /Select date/ }).click();
+  const nextCalendarMonth = mobile.getByRole("button", { name: "Next month", exact: true });
+  if (await nextCalendarMonth.isEnabled()) {
+    await nextCalendarMonth.click();
+    await mobile.getByRole("button", { name: "Previous month", exact: true }).click();
+  }
   await mobile.getByRole("group", { name: "Choose a date" }).locator("button[aria-pressed]:enabled").first().click();
-  await mobile.getByRole("group", { name: "Appointment window" }).getByRole("button").first().click();
+  const pickupOption = mobile.getByRole("group", { name: "Appointment window" }).getByRole("button").first();
+  assert.match(await pickupOption.innerText(), /^\d{1,2}:\d{2} [AP]M$/);
+  await pickupOption.click();
+  await mobile.getByText(/Your cleaned items will be dropped off at 9:00 AM the next day/).waitFor();
   await mobile.getByLabel("First name").fill("Fixture");
   await mobile.getByLabel("Last name").fill("Customer");
   await mobile.getByLabel("Email address", { exact: true }).fill(email);
@@ -834,13 +928,12 @@ try {
   await phoneField.fill("(555) 000-0000");
   await phoneField.blur();
   assert.equal(await phoneField.inputValue(), "+15550000000");
-  const secondaryPhoneField = mobile.getByLabel("Secondary phone no");
-  await secondaryPhoneField.fill("1 555 000 0001");
-  await secondaryPhoneField.blur();
-  assert.equal(await secondaryPhoneField.inputValue(), "+15550000001");
+  assert.equal(await mobile.getByLabel("Secondary phone no").count(), 0);
+  assert.equal(await mobile.getByLabel("Secondary email address").count(), 0);
   await mobile.getByLabel("Pickup and delivery address").fill("100 Fixture Street");
   await mobile.getByLabel("Apt / Suite").fill("4B");
-  await mobile.getByLabel("Secondary email address").fill("backup@example.test");
+  await mobile.getByRole("button", { name: "No tip", exact: true }).click();
+  assert.equal(await mobile.getByLabel("Send booking updates by SMS.", { exact: false }).isChecked(), true);
   await mobile.getByLabel("Send booking updates by SMS.", { exact: false }).check();
   const termsLink = mobile.getByRole("link", { name: "Booking terms" });
   await termsLink.click();
@@ -858,10 +951,10 @@ try {
   const extrasByUnit = cash.lines.filter((line) => line.attachedTo).map((line) => [line.id, line.attachedTo.unit]);
   assert.deepEqual(extrasByUnit, [[stain, 1], [odor, 1], [stain, 2]]);
   assert.equal(cash.terms_url, termsUrl);
-  assert.equal(cash.terms_version, "v2");
+  assert.equal(cash.terms_version, "v3");
   assert.ok(cash.terms_accepted_at);
   assert.equal(cash.phone, "+15550000000");
-  assert.deepEqual(cash.additional_contact, { apartment: "4B", secondaryEmail: "backup@example.test", secondaryPhone: "+15550000001" });
+  assert.deepEqual(cash.additional_contact, { apartment: "4B" });
   const { rows: [customerConfirmation] } = await database.query("select body from notifications where booking_id=$1 and event='confirmed' and channel='email'", [cash.id]);
   const customerLink = customerConfirmation.body.match(/https?:\/\/[^\s]+\/manage-booking#[A-Za-z0-9_-]{43}/)[0];
   const guest = await browser.newPage({ viewport: { width: 390, height: 844 } });
@@ -912,6 +1005,8 @@ try {
   await inlinePage.getByLabel("Phone no", { exact: true }).fill("+15550000000");
   await inlinePage.getByLabel("Pickup and delivery address").fill("100 Fixture Street");
   await inlinePage.getByLabel("New credit card").check();
+  assert.equal(await inlinePage.getByLabel("Send booking updates by SMS.", { exact: false }).isChecked(), true);
+  await inlinePage.getByLabel("Send booking updates by SMS.", { exact: false }).uncheck();
   await inlinePage.getByRole("link", { name: "Booking terms" }).click();
   await inlinePage.getByRole("button", { name: "Accept booking terms" }).click();
   let inlineRequests = 0;
@@ -919,14 +1014,16 @@ try {
     const data = route.request().postDataJSON();
     assert.equal(data.checkoutMode, "intent");
     assert.equal(data.termsAccepted, true);
-    assert.equal(data.termsVersion, "v2");
-    assert.equal(data.expectedTotal, 7575);
+    assert.equal(data.termsVersion, "v3");
+    assert.equal(data.expectedTotal, 8625);
+    assert.equal(data.tip, 1050);
+    assert.equal(data.smsConsent, false);
     inlineRequests++;
     await route.fulfill({ status: 201, json: {
       id: randomUUID(), status: "awaiting_payment", paymentIntentClientSecret: "pi_fixture_secret_browser",
     } });
   });
-  await inlinePage.getByRole("button", { name: "Book and pay $75.75" }).click();
+  await inlinePage.getByRole("button", { name: "Book and pay $86.25" }).click();
   await inlinePage.getByText("Payment submitted", { exact: true }).waitFor();
   assert.equal(await inlinePage.getByLabel("First name").isDisabled(), true);
   assert.equal(inlinePage.url(), base + "/book");
@@ -974,9 +1071,10 @@ try {
   await menuButton.click();
   const drawer = pwaPage.getByRole("dialog");
   const navigation = drawer.getByRole("navigation", { name: "Employee modules" });
-  for (const name of ["Availability", "Service ZIP Codes", "Assigned Jobs", "Notifications", "Profile Settings"]) {
+  for (const name of ["Availability", "Assigned Jobs", "Notifications", "Profile Settings"]) {
     await navigation.getByRole("link", { name, exact: true }).waitFor();
   }
+  assert.equal(await navigation.getByRole("link", { name: "Service ZIP Codes" }).count(), 0);
   await pwaPage.keyboard.press("Escape");
   await drawer.waitFor({ state: "hidden" });
   await menuButton.click();
@@ -1031,14 +1129,17 @@ try {
   await operate(operator.context, { action: "shift", employeeId: employee, startsAt: day(1), endsAt: day(7) });
   await operate(operator.context, { action: "shift", employeeId: employee, startsAt: day(2), endsAt: day(8) }, 409);
   await operate(operator.context, { action: "assign", bookingId: cash.id, employeeId: employee }, 409);
-  await operate(customer.context, { action: "add-contractor-zips", zips: "92626" }, 403);
-  await operate(staff.context, { action: "add-contractor-zips", zips: "00000" }, 400);
-  await staff.page.goto(base + "/employee?module=coverage");
-  await staff.page.getByLabel("ZIP codes to add").fill("92626, 10001\n00501");
-  await staff.page.getByRole("button", { name: "Add ZIP codes" }).click();
-  await staff.page.getByRole("button", { name: "Remove 00501" }).waitFor();
-  await staff.page.getByRole("button", { name: "Remove 00501" }).click();
-  await staff.page.getByRole("button", { name: "Remove 00501" }).waitFor({ state: "hidden" });
+  await operate(customer.context, { action: "add-contractor-zips", employeeId: employee, zips: "92626" }, 403);
+  await operate(staff.context, { action: "add-contractor-zips", employeeId: employee, zips: "92626" }, 403);
+  await operate(operator.context, { action: "add-contractor-zips", employeeId: employee, zips: "00000" }, 400);
+  await operator.page.goto(base + "/admin?module=contractors");
+  const contractorDetails = operator.page.locator("details").filter({ has: operator.page.locator("summary").filter({ hasText: employeeEmail }) });
+  await contractorDetails.locator("summary").first().click();
+  await contractorDetails.getByLabel("ZIP codes to add").fill("92626, 10001\n00501");
+  await contractorDetails.getByRole("button", { name: "Add ZIP codes" }).click();
+  await contractorDetails.getByRole("button", { name: "Remove 00501" }).waitFor();
+  await contractorDetails.getByRole("button", { name: "Remove 00501" }).click();
+  await contractorDetails.getByRole("button", { name: "Remove 00501" }).waitFor({ state: "hidden" });
   await operator.page.goto(base + "/admin?module=coverage");
   assert.equal(await operator.page.getByRole("heading", { name: "Service area settings" }).count(), 0);
   await operate(operator.context, { action: "area", zip: "46201", active: true }, 400);
@@ -1052,7 +1153,8 @@ try {
   await operator.page.getByText("96813 is not covered.", { exact: true }).waitFor();
   assert.equal((await staff.context.request.get(base + "/api/admin/zip-coverage?zip=92626")).status(), 403);
   await operate(operator.context, { action: "assign", bookingId: cash.id, employeeId: employee });
-  await operate(staff.context, { action: "remove-contractor-zip", zip: "92626" }, 409);
+  await operate(staff.context, { action: "remove-contractor-zip", employeeId: employee, zip: "92626" }, 403);
+  await operate(operator.context, { action: "remove-contractor-zip", employeeId: employee, zip: "92626" }, 409);
   assert.equal((await list(staff.context))[0].id, cash.id);
   await operate(operator.context, { action: "employee-state", employeeId: employee, active: false }, 409);
   await operate(customer.context, { action: "change", bookingId: cash.id, windowId: windows[1], reason: "New time" });
@@ -1080,30 +1182,25 @@ try {
   assert.equal(await staff.page.getByRole("region", { name: "Upcoming shifts" }).count(), 0);
   await staff.page.goto(base + "/employee?month=" + employeeMonth);
   await staff.page.setViewportSize({ width: 375, height: 700 });
-  const addAvailability = staff.page.getByRole("button", { name: "Add availability" });
-  await addAvailability.click();
-  const addDialog = staff.page.getByRole("dialog", { name: "Add availability" });
-  await addDialog.waitFor();
-  const newShiftDate = new Intl.DateTimeFormat("sv-SE", {
-    timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit",
-  }).format(new Date(day(9)));
-  await addDialog.getByLabel("Start date", { exact: true }).fill(newShiftDate);
-  assert.equal(await addDialog.getByLabel("End date", { exact: true }).inputValue(), newShiftDate);
-  await addDialog.getByLabel("Start time", { exact: true }).fill("09:30");
-  await addDialog.getByLabel("End time", { exact: true }).fill("11:45");
+  const dailyDate = Temporal.Now.plainDateISO(zone).add({ days: 9 }).toString();
+  await staff.page.goto(base + "/employee?month=" + dailyDate.slice(0, 7));
+  const dateButton = staff.page.getByRole("button", { name: "Availability for " + dailyDate, exact: true });
+  await dateButton.click();
+  const addDialog = staff.page.getByRole("dialog", { name: "Availability for " + dailyDate });
+  await addDialog.getByLabel("9 AM – 10 AM").check();
+  await addDialog.getByLabel("11 AM – 12 PM").check();
+  await addDialog.getByRole("radio", { name: "2 bookings" }).check();
   assert.equal(await addDialog.evaluate((dialog) => dialog.scrollWidth > dialog.clientWidth), false);
-  await addDialog.getByRole("button", { name: "Add shift" }).click();
+  await addDialog.getByRole("button", { name: "Save availability" }).click();
   await addDialog.waitFor({ state: "hidden" });
-  assert.equal(await addAvailability.evaluate((button) => button === document.activeElement), true);
-  await staff.page.getByText("Available", { exact: true }).first().click();
-  await staff.page.getByRole("button", { name: "Edit availability" }).first().click();
-  const editDialog = staff.page.getByRole("dialog", { name: "Edit availability" });
-  await editDialog.waitFor();
-  const startInput = editDialog.getByLabel("Start time", { exact: true });
-  assert.equal(await startInput.getAttribute("step"), "60");
-  assert.match(await startInput.inputValue(), /^\d{2}:\d{2}$/);
-  await startInput.press("Escape");
-  await editDialog.waitFor({ state: "hidden" });
+  await dateButton.click();
+  assert.equal(await addDialog.getByLabel("9 AM – 10 AM").isChecked(), true);
+  assert.equal(await addDialog.getByRole("radio", { name: "2 bookings" }).isChecked(), true);
+  await addDialog.getByRole("button", { name: "Cancel" }).click();
+  const calendarFile = await staff.context.request.get(base + "/api/employee/calendar/" + cash.id);
+  assert.equal(calendarFile.status(), 200);
+  assert.match(await calendarFile.text(), /BEGIN:VCALENDAR/);
+  assert.equal((await customer.context.request.get(base + "/api/employee/calendar/" + cash.id)).status(), 403);
   const advance = (step, expected) => operate(staff.context, { action: "progress", bookingId: cash.id, step }, expected);
   await advance(2, 409);
   await advance(1);
@@ -1142,7 +1239,7 @@ try {
     requestId: randomUUID(), zip: "92626", serviceId: service, frequencyId: frequency, windowId: windows[2],
     items: [{ id: item, quantity: 1 }], extras: [], expectedTotal: 7575, name: "Card Fixture",
     email, phone: "+15550000000", address: "100 Fixture Street", notes: "", smsConsent: false,
-    termsAccepted: true, termsUrl, termsVersion: "v2", paymentMethod: "card",
+    termsAccepted: true, termsUrl, termsVersion: "v3", paymentMethod: "card",
   };
   await details(await book({ ...card, extras: [stain] }), 422);
   await details(await book({ ...card, items: [{ id: item, quantity: 1, unitExtras: [[stain, stain]] }] }), 422);
@@ -1176,7 +1273,7 @@ try {
   await operator.page.getByLabel("Month", { exact: true }).fill(fixtureMonth);
   await operator.page.getByLabel("Filter by contractor").selectOption(calendarContractor);
   await operator.page.getByRole("button", { name: "Apply filters" }).click();
-  await operator.page.locator("table summary").filter({ hasText: calendarEmail }).first().waitFor();
+  await operator.page.getByRole("button", { name: "Availability for " + Temporal.Instant.from(day(2)).toZonedDateTimeISO(zone).toPlainDate().toString(), exact: true }).waitFor();
   await operator.page.getByText("Edit weekly schedule · 0 days", { exact: true }).click();
   await operator.page.getByRole("checkbox", { name: "Friday available" }).check();
   await operator.page.getByRole("button", { name: "Save weekly schedule" }).click();
@@ -1461,7 +1558,7 @@ try {
   await operate(contractor, { action: "withdraw-shift", id: foreignShift.id }, 404);
   await operate(operator.context, { action: "employee-settings", employeeId: calendarContractor, priority: 1, share: "50" });
   const secondContractor = await signIn(calendarEmail);
-  await operate(secondContractor.context, { action: "add-contractor-zips", zips: "92626" });
+  await operate(operator.context, { action: "add-contractor-zips", employeeId: calendarContractor, zips: "92626" });
   const { rows: [priorityWindow] } = await database.query("select id from appointment_windows where zip='92626' and starts_at=$1",
     [priorityStart]);
   const stopped = new Promise((resolve) => app.once("exit", resolve));
@@ -1481,7 +1578,7 @@ try {
   const futureWindow = randomUUID();
   await database.query("insert into appointment_windows (id,zip,service_id,starts_at,ends_at,capacity) values ($1,'00000',$2,$3,$4,1)",
     [futureWindow, service, instant(recurringFuture, "17:30"), instant(recurringEnd, "09:30")]);
-  await operate(contractor, { action: "add-contractor-zips", zips: "00502" });
+  await operate(operator.context, { action: "add-contractor-zips", employeeId: employee, zips: "00502" });
   await operate(operator.context, { action: "weekly-availability", employeeId: employee,
     rules: [{ weekday: recurringFuture.dayOfWeek, startMinute: 1020, endMinute: 2040 }] });
   assert.ok((await lookup("00502")).windows.some(({ id }) => id === futureWindow));
@@ -1517,6 +1614,28 @@ try {
     assert.equal(assigned.employee_id, expectedEmployee);
   }
   await details(await book({ ...card, requestId: randomUUID(), paymentMethod: "cash", windowId: priorityWindow.id }), 409);
+  const dailyFuture = Temporal.Now.plainDateISO(zone).add({ days: 65 });
+  const dailyInput = { action: "daily-availability", day: dailyFuture.toString(), hours: [7, 9, 20], maxBookings: 1 };
+  await operate(operator.context, { action: "add-contractor-zips", employeeId: employee, zips: "00503" });
+  await operate(secondContractor.context, { ...dailyInput, employeeId: employee }, 403);
+  await operate(contractor, dailyInput);
+  const dailyWindows = (await lookup("00503")).windows.filter(({ startsAt }) => Temporal.Instant.from(startsAt).toZonedDateTimeISO(zone).toPlainDate().equals(dailyFuture));
+  assert.equal(dailyWindows.length, 3);
+  const dailyBooking = (windowId) => book({ ...card, requestId: randomUUID(), zip: "00503", windowId, paymentMethod: "cash" });
+  const dailyFirst = await details(await dailyBooking(dailyWindows[0].id), 201);
+  assert.ok(!(await lookup("00503")).windows.some(({ id }) => id === dailyWindows[1].id));
+  await details(await dailyBooking(dailyWindows[1].id), 409);
+  await operate(contractor, { ...dailyInput, maxBookings: 2 });
+  assert.ok((await lookup("00503")).windows.some(({ id }) => id === dailyWindows[1].id));
+  assert.ok(!(await lookup("00503")).windows.some(({ id }) => id === dailyWindows[0].id));
+  const dailySecond = await details(await dailyBooking(dailyWindows[1].id), 201);
+  await details(await dailyBooking(dailyWindows[2].id), 409);
+  await operate(contractor, dailyInput, 409);
+  await operate(contractor, { ...dailyInput, maxBookings: 2, hours: [20] }, 409);
+  await operate(operator.context, { action: "cancel", bookingId: dailySecond.id, reason: "Fixture daily cap release" });
+  assert.ok((await lookup("00503")).windows.some(({ id }) => id === dailyWindows[2].id));
+  await operate(operator.context, { action: "cancel", bookingId: dailyFirst.id, reason: "Fixture daily cap release" });
+  console.log("Passed explicit daily hourly slots, one/two booking caps, release on cancellation, and ownership.");
   console.log("Passed employee calendar, availability ownership and job protection, priority assignment and payout reports.");
   const stopForCardOnly = new Promise((resolve) => app.once("exit", resolve));
   app.kill();
