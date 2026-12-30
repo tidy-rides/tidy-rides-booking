@@ -15,7 +15,7 @@ export async function GET(request: Request) {
   return Response.json(rows.map(({ booking, window }) => ({
     id: booking.id, status: booking.status, jobStep: booking.jobStep, startsAt: window.startsAt, endsAt: dropoffAt(window.startsAt), pickup: window.startsAt, dropoff: dropoffAt(window.startsAt), pickupSlotEndsAt: window.endsAt,
     lines: booking.lines,
-    ...(user.role !== "employee" ? { total: booking.total, currency: booking.currency, paymentMethod: booking.paymentMethod, paymentStatus: booking.paymentStatus, paidAt: booking.paidAt, refundedAmount: booking.refundedAmount } : {}),
+    ...(user.role !== "employee" ? { total: booking.total, promoCode: booking.promoCode, promoKind: booking.promoKind, promoValue: booking.promoValue, discountAmount: booking.discountAmount, currency: booking.currency, paymentMethod: booking.paymentMethod, paymentStatus: booking.paymentStatus, paidAt: booking.paidAt, refundedAmount: booking.refundedAmount } : {}),
     ...(user.role !== "customer" ? { name: booking.name, address: booking.address, zip: booking.serviceZip ?? window.zip, phone: booking.phone, notes: booking.notes } : {}),
   })), { headers: privateHeaders });
 }
@@ -37,3 +37,4 @@ export async function POST(request: Request) {
       { status: error instanceof PortalError ? error.status : 500, headers: privateHeaders });
   }
 }
+

@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { boolean, char, check, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import { boolean, char, check, date, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, uuid } from "drizzle-orm/pg-core";
 
 export const catalogKind = pgEnum("catalog_kind", ["service", "frequency", "item", "extra"]);
 export const role = pgEnum("role", ["admin", "employee", "customer"]);
@@ -82,6 +82,24 @@ export type BookingLine = {
   attachedTo?: { itemId: string; itemName: string; unit: number };
 };
 
+export const promoCodes = pgTable("promo_codes", {
+  id: uuid().defaultRandom().primaryKey(),
+  code: text().notNull().unique(),
+  kind: text().$type<"fixed" | "percentage">().notNull(),
+  value: integer().notNull(),
+  currency: char({ length: 3 }).notNull(),
+  maxUses: integer("max_uses"),
+  startsOn: date("starts_on"),
+  endsOn: date("ends_on"),
+  active: boolean().notNull().default(true),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  check("promo_code_format", sql`${t.code} ~ '^[A-Z0-9][A-Z0-9_-]{0,39}$'`),
+  check("promo_value_valid", sql`${t.value} > 0 and (${t.kind} = 'fixed' or (${t.kind} = 'percentage' and ${t.value} <= 10000))`),
+  check("promo_limit_valid", sql`${t.maxUses} is null or ${t.maxUses} > 0`),
+  check("promo_dates_valid", sql`${t.startsOn} is null or ${t.endsOn} is null or ${t.startsOn} <= ${t.endsOn}`),
+]);
+
 export const bookings = pgTable("bookings", {
   id: uuid().defaultRandom().primaryKey(),
   requestId: uuid("request_id").notNull().unique(),
@@ -106,6 +124,11 @@ export const bookings = pgTable("bookings", {
   currency: char({ length: 3 }).notNull(),
   total: integer().notNull(),
   tax: integer().notNull().default(0),
+  promoCodeId: uuid("promo_code_id").references(() => promoCodes.id),
+  promoCode: text("promo_code"),
+  promoKind: text("promo_kind").$type<"fixed" | "percentage">(),
+  promoValue: integer("promo_value"),
+  discountAmount: integer("discount_amount").notNull().default(0),
   transportFee: integer("transport_fee"),
   tip: integer().notNull().default(0),
   repeatMonths: integer("repeat_months").notNull().default(0),
@@ -130,6 +153,12 @@ export const bookings = pgTable("bookings", {
   index("booking_window_status").on(table.windowId, table.status),
   index("booking_customer").on(table.customerId),
   index("booking_employee").on(table.employeeId),
-  check("booking_transport_tip_valid", sql`coalesce(${table.transportFee}, 0) >= 0 and ${table.tip} >= 0 and coalesce(${table.transportFee}, 0) + ${table.tip} <= ${table.total}`),
+  check("booking_transport_tip_valid", sql`coalesce(${table.transportFee}, 0) >= 0 and ${table.tip} >= 0 and coalesce(${table.transportFee}, 0)::bigint + ${table.tip} <= ${table.total}::bigint + ${table.discountAmount}`),
+  index("booking_promo").on(table.promoCodeId),
+  check("booking_promo_valid", sql`${table.discountAmount} >= 0 and (
+    (${table.promoCodeId} is null and ${table.promoCode} is null and ${table.promoKind} is null and ${table.promoValue} is null and ${table.discountAmount} = 0)
+    or (${table.promoCodeId} is not null and ${table.promoCode} is not null and ${table.promoKind} is not null and ${table.promoValue} is not null and ${table.promoValue} > 0 and (${table.promoKind} = 'fixed' or (${table.promoKind} = 'percentage' and ${table.promoValue} <= 10000)) and ${table.total} >= ${table.tip}::bigint + ${table.tax})
+  )`),
   check("booking_total_nonnegative", sql`${table.total} >= 0`),
 ]);
+

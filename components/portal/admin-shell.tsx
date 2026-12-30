@@ -10,6 +10,8 @@ const modules = [
   ["schedule", "Shift calendar"],
   ["windows", "Appointment windows"],
   ["reports", "Reports"],
+  ["promo-codes", "Promo codes"],
+  ["promo-report", "Promo code report"],
   ["coverage", "ZIP coverage"],
   ["catalog", "Catalog and pricing"],
 ] as const;
@@ -19,3 +21,4 @@ export function AdminShell({ selected, email, children }: { selected: string; em
     {children}
   </ModuleShell>;
 }
+

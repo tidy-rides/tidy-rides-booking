@@ -8,7 +8,8 @@ import { allUsZipsEnabled, customerZip, nationwideWindowZip } from "./coverage";
 import { contractorZips } from "@/lib/db/operations";
 import { availableStaff, staffCapacityEnabled, staffForWindow } from "./staffing";
 import { pickupAndDeliveryService } from "./fulfillment";
-import { itemTotal, maxMoney, maxTip, taxFor } from "./price";
+import { availablePromo, promoCodeInput } from "./promo";
+import { itemTotal, maxMoney, maxTip, promoDiscount, taxFor } from "./price";
 import { bookingConfig } from "./config";
 import { isSmsPhoneNumber, normalizePhoneNumber } from "./phone";
 import { paymentMethods, checkout, directPayment, stripePublishableKey } from "@/lib/integrations/payments";
@@ -29,6 +30,7 @@ export const bookingInput = coverageQuery.extend({
   })).min(1).max(100),
   tip: z.number().int().min(0).max(maxTip).default(0),
   extras: z.array(uuid).max(100).optional(),
+  promoCode: promoCodeInput.optional(),
   expectedTotal: z.number().int().min(0).max(2147483647),
   name: z.string().trim().min(1).max(160),
   email: z.email().max(254).transform((email) => email.toLowerCase()),
@@ -204,27 +206,32 @@ export async function reserve(input: z.infer<typeof bookingInput> | z.infer<type
     }
     const subtotal = lines.reduce((sum, line) => sum + (line.lineTotal ?? line.quantity * line.unitPrice), 0);
     if (!Number.isSafeInteger(subtotal) || subtotal > maxMoney) throw new BookingError("The total exceeds the supported amount.", 422);
-    const tax = taxFor(subtotal, config.taxBasisPoints);
-    const total = subtotal + tax + input.tip;
+    const promo = input.promoCode ? await availablePromo(tx, input.promoCode, config.currency, true) : null;
+    if (input.promoCode && !promo) throw new BookingError("That promo code is no longer available. Remove it or apply another code.", 409);
+    const discountAmount = promoDiscount(subtotal, promo);
+    const tax = taxFor(subtotal - discountAmount, config.taxBasisPoints);
+    const total = subtotal - discountAmount + tax + input.tip;
     if (total > maxMoney) throw new BookingError("The total exceeds the supported amount.", 422);
     const transportFee = catalogById.get(input.serviceId)!.price;
     const repeatMonths = input.frequencyId ? catalogById.get(input.frequencyId)!.repeatMonths : 0;
     if (total !== input.expectedTotal) throw new BookingError("The price changed. Reload the form to review it.", 409);
 
-    const card = method === "card";
+    const free = total === 0 && Boolean(promo);
+    const card = method === "card" && !free;
+    if (free && !input.termsAccepted) throw new BookingError("Confirm that the customer accepted the booking terms.", 422);
     if (card && (total === 0 || (!admin && window.startsAt.getTime() < Date.now() + 46 * 60_000))) {
       throw new BookingError("Card checkout requires a positive total and a later appointment. Choose another option.", 422);
     }
     const [customer] = await tx.select({ id: users.id }).from(users).where(and(
       eq(users.email, input.email), eq(users.role, "customer"), isNotNull(users.emailVerifiedAt),
     ));
-    const draft = Boolean(admin && (card || !admin.offlinePaid));
+    const draft = Boolean(admin && !free && (card || !admin.offlinePaid));
     const [created] = await tx.insert(bookings).values({
       adminCreated: Boolean(admin), termsAcceptedAt: input.termsAccepted && !(admin && card) ? new Date() : null,
-      paidAt: admin && !card && admin.offlinePaid ? new Date() : null,
+      paidAt: free || (admin && !card && admin.offlinePaid) ? new Date() : null,
       customerId: customer?.id, employeeId, assignmentVersion: employeeId ? 1 : 0,
       paymentMethod: method,
-      paymentStatus: card ? "pending" : admin?.offlinePaid ? "paid" : "due",
+      paymentStatus: card ? "pending" : free || admin?.offlinePaid ? "paid" : "due",
       status: card || draft ? "awaiting_payment" : "confirmed",
       checkoutExpiresAt: card && !admin ? new Date(Date.now() + 45 * 60_000) : null,
       requestId: input.requestId, requestHash, windowId: window.id, serviceZip: input.zip,
@@ -233,6 +240,7 @@ export async function reserve(input: z.infer<typeof bookingInput> | z.infer<type
         secondaryEmail: input.secondaryEmail, secondaryPhone: input.secondaryPhone, apartment: input.apartment,
       } : undefined,
       currency: config.currency, termsUrl: config.termsUrl, termsVersion: config.termsVersion, total, tax, transportFee, tip: input.tip, repeatMonths, lines, smsConsent: input.smsConsent,
+      promoCodeId: promo?.id, promoCode: promo?.code, promoKind: promo?.kind, promoValue: promo?.value, discountAmount,
     }).returning();
     if (admin) await ensureBookingLink(tx, created);
     if (!card && !draft) {
@@ -253,7 +261,7 @@ export async function reserve(input: z.infer<typeof bookingInput> | z.infer<type
     return { id: booking.id, status: booking.status, managementUrl: origin + "/manage-booking#" + token,
       ...(booking.paymentMethod === "card" && booking.status === "awaiting_payment" ? { paymentUrl: origin + "/pay-booking#" + token } : {}) };
   }
-  if (booking.paymentMethod === "cash") return { id: booking.id, status: booking.status };
+  if (booking.paymentMethod === "cash" || booking.total === 0) return { id: booking.id, status: booking.status };
   const payment = input.checkoutMode === "intent" ? await directPayment(booking) : await checkout(booking, input.checkoutMode ?? "hosted");
   const [current] = await getDb().select({ status: bookings.status }).from(bookings).where(eq(bookings.id, booking.id));
   if (!payment && current.status !== "confirmed") {
@@ -261,3 +269,4 @@ export async function reserve(input: z.infer<typeof bookingInput> | z.infer<type
   }
   return { id: booking.id, status: current.status, ...payment };
 }
+

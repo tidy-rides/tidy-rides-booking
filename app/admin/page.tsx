@@ -23,6 +23,7 @@ import { OperationForm } from "@/components/portal/form";
 import { DateFields, Input, Panel, Pagination, Select, Toggle, pageNumber } from "@/components/portal/shared";
 
 import { ZipCoverageLookup } from "@/components/portal/zip-coverage-lookup";
+import { PromoCodes, PromoReport } from "@/components/portal/promo-codes";
 import { PayoutReport } from "@/components/portal/payout-report";
 import { AdminShell } from "@/components/portal/admin-shell";
 import { AdminDashboard } from "@/components/portal/admin-dashboard";
@@ -62,7 +63,7 @@ function CatalogEditor({ entry }: { entry?: typeof catalog.$inferSelect }) {
   </OperationForm>;
 }
 
-type AdminParams = { module?: string; page?: string; month?: string; contractor?: string; range?: string; employee?: string; from?: string; to?: string };
+type AdminParams = { promo?: string; module?: string; page?: string; month?: string; contractor?: string; range?: string; employee?: string; from?: string; to?: string };
 
 export default async function Page({ searchParams }: { searchParams: Promise<AdminParams> }) {
   const user = await currentUser();
@@ -77,6 +78,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<Adm
       : selected === "contractors" ? <Contractors />
       : selected === "schedule" || selected === "windows" ? <AdminSchedule module={selected} query={query} />
       : selected === "reports" ? <PayoutReport query={query} />
+      : selected === "promo-codes" ? <PromoCodes />
+      : selected === "promo-report" ? <PromoReport query={query} />
       : selected === "coverage" ? <Coverage />
       : selected === "catalog" ? <Catalog />
       : <AdminDashboard range={query.range} />}
@@ -336,3 +339,4 @@ async function Catalog() {
       </div>
     </Panel>;
 }
+

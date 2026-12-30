@@ -15,6 +15,12 @@ export async function submitOperation(_: { message: string; ok?: boolean }, form
   if (["employee", "employee-contact", "my-notifications"].includes(String(input.action))) input.smsConsent = form.has("smsConsent");
   let result: Awaited<ReturnType<typeof applyOperation>>;
   try {
+    if (input.action === "promo") {
+      const scale = input.kind === "percentage" ? 100 : bookingConfig()?.scale ?? 100;
+      const parsed = minorAmount(String(input.valueMajor ?? ""), scale);
+      if (!parsed || (input.kind === "percentage" && parsed > 10000)) throw new PortalError("Enter a positive discount (maximum 100% for percentage codes).", 422);
+      input.value = parsed;
+    }
     if (input.action === "catalog") {
       const scale = bookingConfig()?.scale ?? 100;
       const parseMoney = (value: string) => {
@@ -62,3 +68,4 @@ export async function submitOperation(_: { message: string; ok?: boolean }, form
   if (input.action === "my-password") redirect("/employee/login?password=changed");
   return { message: result.message ?? "Saved.", ok: !result.warning };
 }
+

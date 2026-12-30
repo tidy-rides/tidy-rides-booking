@@ -8,7 +8,10 @@ import { stageEmployeeInvitation, deliverEmployeeInvitation } from "@/lib/auth/e
 import { pickupAndDeliveryService } from "@/lib/booking/fulfillment";
 import { getDb } from "@/lib/db";
 import { appointmentWindows, bookings, catalog, catalogItemExtras, serviceAreas, users } from "@/lib/db/schema";
-import { maxTip } from "@/lib/booking/price";
+import { maxTip, maxMoney } from "@/lib/booking/price";
+import { promoCodeInput, consumesRedemption } from "@/lib/booking/promo";
+import { bookingConfig } from "@/lib/booking/config";
+import { promoCodes } from "@/lib/db/schema";
 import { jobSteps, pickupPhotoMaxBytes, pickupPhotoStep } from "@/lib/booking/progress";
 import { changes, contractorZips, pickupPhotos, shifts, employeePushSubscriptions, weeklyAvailability, availabilityExceptions, dailyAvailability } from "@/lib/db/operations";
 import { dispatchBookingNotifications, queueContractorAssignment, queueNotification, queueCustomerProgress, queueCustomerReminders, queueCustomerConfirmation } from "@/lib/integrations/notifications";
@@ -68,6 +71,11 @@ const weeklyRule = z.object({ weekday: z.number().int().min(1).max(7), startMinu
 const scheduleOwner = { employeeId: uuid.optional() };
 const calendarDate = z.iso.date().refine((value) => value >= "2000-01-01" && value <= "2099-12-31");
 const schemas = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("promo"), id: uuid.or(z.literal("")).optional(), code: promoCodeInput,
+    kind: z.enum(["fixed", "percentage"]), value: z.number().int().min(1).max(maxMoney),
+    maxUses: z.union([z.literal(""), z.coerce.number().int().min(1).max(maxMoney)]).transform(value => value === "" ? null : value).nullable(),
+    startsOn: calendarDate.or(z.literal("")).transform(value => value || null).nullable(),
+    endsOn: calendarDate.or(z.literal("")).transform(value => value || null).nullable(), active: z.boolean() }),
   z.object({ action: z.literal("catalog"), id: uuid.or(z.literal("")).optional(),
     kind: z.enum(["service", "frequency", "item", "extra"]), name: z.string().trim().min(1).max(120),
     price: z.coerce.number().int().min(0).max(2147483647), maxQuantity: quantity, repeatMonths: z.coerce.number().int().min(0).max(120).default(0), sortOrder: z.coerce.number().int().min(0).max(2147483647), active: z.boolean(), quantityPrices, requiresMakeModel: z.boolean().default(false), tipPresets }),
@@ -114,7 +122,7 @@ export class PortalError extends Error {
 }
 
 type User = typeof users.$inferSelect;
-const adminActions = new Set(["catalog", "item-extras", "window", "window-settings", "employee", "employee-invite", "employee-contact", "employee-password", "employee-state", "employee-settings", "shift", "remove-shift", "assign", "cash-received", "cancel-draft", "management-link", "cancel", "refund", "decision", "add-contractor-zips", "remove-contractor-zip"]);
+const adminActions = new Set(["promo", "catalog", "item-extras", "window", "window-settings", "employee", "employee-invite", "employee-contact", "employee-password", "employee-state", "employee-settings", "shift", "remove-shift", "assign", "cash-received", "cancel-draft", "management-link", "cancel", "refund", "decision", "add-contractor-zips", "remove-contractor-zip"]);
 
 const employeeActions = new Set(["my-notifications", "my-password", "update-shift", "add-availability", "withdraw-shift", "progress"]);
 
@@ -244,6 +252,27 @@ export async function applyOperation(user: User, raw: unknown) {
     if (!actor || actor.role !== user.role) throw new PortalError("Sign in again to continue.", 403);
     const db = tx;
     switch (input.action) {
+      case "promo": {
+        const config = bookingConfig();
+        if (!config) throw new PortalError("Configure booking currency first.", 422);
+        const { action: _, id, ...values } = input;
+        if (values.kind === "percentage" && values.value > 10000) throw new PortalError("Percentage must be at most 100%.", 422);
+        if (values.startsOn && values.endsOn && values.startsOn > values.endsOn) throw new PortalError("Choose a valid date range.", 422);
+        if (id) {
+          const [existing] = await db.select().from(promoCodes).where(eq(promoCodes.id, id)).for("update");
+          if (!existing) throw new PortalError("Promo code not found.", 404);
+          if (existing.code !== values.code) throw new PortalError("Create a new promo code instead of renaming one.", 422);
+          if (existing.currency !== config.currency) throw new PortalError("This promo code belongs to a different booking currency.", 422);
+          const [{ used }] = await db.select({ used: count() }).from(bookings)
+            .where(and(eq(bookings.promoCodeId, id), consumesRedemption));
+          if (values.maxUses !== null && values.maxUses < used) throw new PortalError("The limit cannot be below existing redemptions.", 422);
+          await db.update(promoCodes).set(values).where(eq(promoCodes.id, id));
+        } else {
+          const [created] = await db.insert(promoCodes).values({ ...values, currency: config.currency }).onConflictDoNothing().returning();
+          if (!created) throw new PortalError("A promo code with that name already exists.", 409);
+        }
+        break;
+      }
       case "catalog": {
         const { action: _, id, ...values } = input;
         if (values.kind !== "frequency" && values.repeatMonths) throw new PortalError("Only frequency entries can set a reminder interval.", 400);
@@ -671,3 +700,4 @@ export async function applyOperation(user: User, raw: unknown) {
   }
   return { message };
 }
+

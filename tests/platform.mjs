@@ -11,7 +11,7 @@ import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { chromium } from "playwright";
 import pg from "pg";
 import { generateVAPIDKeys } from "web-push";
-import { contractorPayout, minorAmount, tipForPercentage } from "../lib/booking/price.ts";
+import { contractorPayout, minorAmount, promoDiscount, tipForPercentage } from "../lib/booking/price.ts";
 
 assert.equal(minorAmount("155.25", 100), 15525);
 assert.equal(tipForPercentage(17500, 15), 2625);
@@ -21,6 +21,12 @@ assert.equal(tipForPercentage(0, 15), 0);
 assert.equal(minorAmount("155.251", 100), undefined);
 assert.equal(contractorPayout({ total: 22965, tax: 215, transportFee: 4000, tip: 1250 }, 5000), 14000);
 assert.equal(contractorPayout({ total: 18180, tax: 180, transportFee: null, tip: 0 }, 5000), 9090);
+assert.equal(promoDiscount(21500, { kind: "percentage", value: 2000 }), 4300);
+assert.equal(promoDiscount(15000, { kind: "fixed", value: 50000 }), 15000);
+assert.equal(promoDiscount(15000, null), 0);
+assert.equal(contractorPayout({ total: 19997, tax: 172, discountAmount: 4300, transportFee: 4000, tip: 2625 }, 5000), 15375);
+assert.equal(contractorPayout({ total: 0, tax: 0, discountAmount: 15000, transportFee: 4000, tip: 0 }, 5000), 9500);
+
 
 import { dropoffAt } from "../lib/booking/appointment-times.ts";
 import { calendarDateTime } from "../lib/booking/calendar-export.ts";
@@ -708,6 +714,61 @@ try {
   await database.query("delete from bookings where window_id=$1", [manualWindow]);
   await database.query("delete from appointment_windows where id=$1", [manualWindow]);
   console.log("Passed admin role isolation, draft capacity holds, offline confirmation, private link recovery, repeat payment, safe cancellation and Stripe confirmation.");
+
+  // Promo codes use authoritative prices and reserve limited uses until unpaid cancellation.
+  const promo = { action: "promo", code: "SAVE20", kind: "percentage", value: 2000, maxUses: 1, startsOn: null, endsOn: null, active: true };
+  await details(await post("/api/portal", promo, regularEmployeeCookie), 403);
+  await details(await post("/api/portal", { ...promo, value: 10001 }, adminCookie), 422);
+  await details(await post("/api/portal", promo, adminCookie), 200);
+  await details(await post("/api/portal", { ...promo, code: "save20" }, adminCookie), 409);
+  const checkPromo = (code) => post("/api/promo", { code });
+  assert.deepEqual(await details(await checkPromo(" save20 "), 200), { code: "SAVE20", kind: "percentage", value: 2000 });
+  await details(await post("/api/portal", { ...promo, code: "DISABLED", active: false }, adminCookie), 200);
+  await details(await checkPromo("DISABLED"), 422);
+  await details(await post("/api/portal", { ...promo, code: "PAST", endsOn: "2000-01-01" }, adminCookie), 200);
+  await details(await checkPromo("PAST"), 422);
+  const promoWindows = [randomUUID(), randomUUID()];
+  for (let i = 0; i < promoWindows.length; i++) {
+    await database.query("insert into appointment_windows (id,zip,service_id,starts_at,ends_at,capacity) values ($1,'92626',$2,$3,$4,10)",
+      [promoWindows[i], seedService.id, day(26 + i), new Date(Date.parse(day(26 + i)) + 3600000).toISOString()]);
+  }
+  const promoData = { ...pricingBooking(2, 15500, 2625), windowId: promoWindows[0], promoCode: "SAVE20", expectedTotal: 19997 };
+  await details(await book({ ...promoData, expectedTotal: promoData.expectedTotal + 1 }), 409);
+  const promoDraft = await details(await manual({ ...promoData, checkoutMode: undefined, termsAccepted: false }), 201);
+  await details(await checkPromo("SAVE20"), 422);
+  await details(await post("/api/portal", { action: "cancel-draft", bookingId: promoDraft.id }, adminCookie), 200);
+  await details(await checkPromo("SAVE20"), 200);
+  const promoInputs = promoWindows.map(windowId => ({ ...promoData, windowId, requestId: randomUUID() }));
+  const promoResults = await Promise.all(promoInputs.map(book));
+  assert.deepEqual(promoResults.map(response => response.status).sort(), [201, 409]);
+  const winnerIndex = promoResults.findIndex(response => response.status === 201);
+  const discounted = await details(promoResults[winnerIndex], 201);
+  assert.deepEqual(await details(await book(promoInputs[winnerIndex]), 201), discounted);
+  await details(await checkPromo("SAVE20"), 422);
+  const { rows: [discountedRow] } = await database.query("select total, tax, tip, transport_fee, promo_code, promo_kind, promo_value, discount_amount from bookings where id=$1", [discounted.id]);
+  assert.deepEqual(discountedRow, { total: 19997, tax: 172, tip: 2625, transport_fee: 4000, promo_code: "SAVE20", promo_kind: "percentage", promo_value: 2000, discount_amount: 4300 });
+  assert.equal([...intents.values()].find(intent => intent.metadata.bookingId === discounted.id).amount, 19997);
+  await details(await post("/api/portal", { ...promo, code: "FREE", kind: "fixed", value: 50000, maxUses: null }, adminCookie), 200);
+  const fixed = await details(await book({ ...pricingBooking(1, 9000, 1000), windowId: promoWindows[0], promoCode: "FREE", expectedTotal: 1000 }), 201);
+  assert.equal([...intents.values()].find(intent => intent.metadata.bookingId === fixed.id).amount, 1000);
+  const free = await details(await book({ ...pricingBooking(1, 9000), windowId: promoWindows[0], promoCode: "FREE", expectedTotal: 0 }), 201);
+  assert.equal(free.status, "confirmed");
+  assert.ok(![...intents.values()].some(intent => intent.metadata.bookingId === free.id));
+  const { rows: [freeStored] } = await database.query("select total, discount_amount, payment_status from bookings where id=$1", [free.id]);
+  assert.deepEqual(freeStored, { total: 0, discount_amount: 15000, payment_status: "paid" });
+  const promoPage = await fetch(base + "/admin?module=promo-codes", { headers: { cookie: adminCookie } });
+  assert.equal(promoPage.status, 200);
+  assert.match(await promoPage.text(), /SAVE20/);
+  const promoReport = await fetch(base + "/admin?module=promo-report", { headers: { cookie: adminCookie } });
+  assert.equal(promoReport.status, 200);
+  const promoHtml = await promoReport.text();
+  assert.match(promoHtml, /SAVE20/);
+  assert.match(promoHtml, /43\.00/);
+  await database.query("delete from notifications where booking_id in (select id from bookings where window_id=any($1::uuid[]))", [promoWindows]);
+  await database.query("delete from bookings where window_id=any($1::uuid[])", [promoWindows]);
+  await database.query("delete from appointment_windows where id=any($1::uuid[])", [promoWindows]);
+  await database.query("delete from promo_codes where code in ('SAVE20','FREE','DISABLED','PAST')");
+  console.log("Passed promo permissions, duplicate and date checks, concurrent use limits, draft release, historical snapshots, tip protection, Stripe totals, fully discounted booking and admin reports.");
 
   // Remove only isolated pricing test records so the original scenarios retain their assumptions.
   await database.query("delete from bookings where window_id=$1", [newWindow]);
@@ -1680,3 +1741,4 @@ try {
   await database.close();
   providers.close();
 }
+
