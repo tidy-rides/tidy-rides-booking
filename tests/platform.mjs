@@ -457,6 +457,11 @@ try {
   for (const step of [1,2,3,4,5,6,7]) {
     await details(await post("/api/portal", { action: "progress", bookingId: assigned.id, step, ...([5, 7].includes(step) ? { photos: ["/9j/2Q=="] } : {}) }, employeeCookie), 200);
   }
+  const gallery = await details(await manage({ action: "view" }), 200);
+  assert.deepEqual(gallery.photos.map(photo => photo.kind).sort(), ["cleaning", "dropoff"]);
+  assert.equal((await manage({ action: "photo", photoId: gallery.photos[0].id })).status, 200);
+  assert.equal((await manage({ action: "photo", photoId: randomUUID() })).status, 404);
+  await details(await post("/api/portal", { action: "reschedule", bookingId: assigned.id, windowId: targetWindow, reason: "Already completed" }, employeeCookie), 409);
   const { rows: progressRows } = await database.query("select event,channel,body from notifications where booking_id=$1 and event like 'job-step/%' order by event,channel", [assigned.id]);
   assert.deepEqual(progressRows.map(({ event, channel }) => ({ event, channel })), [1,3,6,7].flatMap(step => ["email","sms"].map(channel => ({ event: "job-step/" + step, channel }))));
   assert.ok(progressRows.some(row => row.body.includes("Alex")));
@@ -647,7 +652,7 @@ try {
   const { rows: [offlineConfirmation] } = await database.query("select body from notifications where booking_id=$1 and event='confirmed' and channel='email'", [draftOffline.id]);
   assert.equal((await database.query("select count(*)::integer as count from notifications where booking_id=$1 and channel='sms'", [draftOffline.id])).rows[0].count, 0);
   assert.ok(offlineConfirmation.body.includes("#" + offlineToken));
-  const adminBookingsPage = await fetch(base + "/admin?module=jobs", { headers: { cookie: adminCookie } });
+  const adminBookingsPage = await fetch(base + "/admin?module=jobs&month=" + new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit" }).format(new Date(day(22))), { headers: { cookie: adminCookie } });
   assert.match(await adminBookingsPage.text(), new RegExp("manage-booking#" + offlineToken));
   // If older booking token storage is missing, recover the original from the outbox.
   await database.query("delete from booking_link_tokens where booking_id=$1", [draftOffline.id]);
@@ -1035,13 +1040,13 @@ try {
   const embedPhone = embeddedPage.getByLabel("Phone no", { exact: true });
   await embedPhone.fill("5550000000");
   await embedPhone.blur();
-  assert.equal(await embedPhone.inputValue(), "+15550000000");
+  assert.equal(await embedPhone.inputValue(), "(555) 000-0000");
   await embedPhone.fill("+44 7700 900123");
   await embedPhone.blur();
-  assert.equal(await embedPhone.inputValue(), "+447700900123");
+  assert.equal(await embedPhone.evaluate(input => input.checkValidity()), false);
   await embedPhone.fill("+15550000000");
   await embedPhone.blur();
-  assert.equal(await embedPhone.inputValue(), "+15550000000");
+  assert.equal(await embedPhone.inputValue(), "(555) 000-0000");
   await embeddedPage.getByLabel("New credit card").check();
   await embeddedPage.getByRole("button", { name: "Save Booking" }).waitFor();
   await embeddedPage.getByText("Complete payment securely through Stripe Checkout in a new tab.").waitFor();
