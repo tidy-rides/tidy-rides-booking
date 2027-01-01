@@ -1384,7 +1384,7 @@ try {
   await operator.page.getByRole("status").getByText("Saved.", { exact: true }).waitFor();
   const storefront = await browser.newPage();
   const openItem = async () => {
-    await storefront.goto(base + "/book", { waitUntil: "networkidle" });
+    await storefront.goto(base + "/book", { waitUntil: "domcontentloaded" });
     await storefront.getByRole("button", { name: "Add one Stroller" }).click();
   };
   await openItem();
@@ -1619,8 +1619,11 @@ try {
   const priorityEnd = new Date(Date.parse(priorityStart) + 3600000).toISOString();
   await operate(operator.context, { action: "window", zip: "92626", serviceId: service, capacity: 1,
     startsAt: priorityStart, endsAt: priorityEnd });
+  // New nationwide windows are rejected; seed a legacy window to exercise shared capacity.
   await operate(operator.context, { action: "window", zip: "00000", serviceId: service, capacity: 1,
-    startsAt: priorityStart, endsAt: priorityEnd });
+    startsAt: priorityStart, endsAt: priorityEnd }, 400);
+  await database.query("insert into appointment_windows (zip,service_id,starts_at,ends_at,capacity) values ('00000',$1,$2,$3,1)",
+    [service, priorityStart, priorityEnd]);
   await operate(contractor, { action: "add-availability", startsAt: priorityStart, endsAt: priorityEnd });
   await operate(operator.context, { action: "shift", employeeId: calendarContractor, startsAt: priorityStart, endsAt: priorityEnd });
   const { rows: [foreignShift] } = await database.query("select id from shifts where employee_id=$1 and starts_at=$2",
