@@ -1462,6 +1462,7 @@ try {
   await details(await book({ ...direct, requestId: randomUUID(), phone: "+15550000", smsConsent: true }), 422);
   await details(await book({ ...direct, requestId: randomUUID(), phone: "555-000-000", smsConsent: true }), 422);
   await details(await book({ ...direct, requestId: randomUUID(), phone: "5550000000 ext 2", smsConsent: true }), 422);
+  await details(await book({ ...direct, requestId: randomUUID(), phone: "+447700900123", smsConsent: false }), 422);
   const pendingRaw = { ...direct, requestId: randomUUID(), phone: "555.000.0000", smsConsent: true };
   const expiredDirect = await details(await book(pendingRaw), 201);
   const { rows: [normalized] } = await database.query("select phone, sms_consent from bookings where id=$1", [expiredDirect.id]);

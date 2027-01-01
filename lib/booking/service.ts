@@ -11,7 +11,7 @@ import { pickupAndDeliveryService } from "./fulfillment";
 import { availablePromo, promoCodeInput } from "./promo";
 import { itemTotal, maxMoney, maxTip, promoDiscount, taxFor } from "./price";
 import { bookingConfig } from "./config";
-import { isSmsPhoneNumber, isUsPhoneNumber, normalizePhoneNumber } from "./phone";
+import { isUsPhoneNumber, normalizePhoneNumber } from "./phone";
 import { paymentMethods, checkout, directPayment, stripePublishableKey } from "@/lib/integrations/payments";
 import { dispatchBookingNotifications, queueContractorAssignment, queueCustomerConfirmation } from "@/lib/integrations/notifications";
 import { ensureBookingLink } from "./booking-links";
@@ -34,10 +34,10 @@ export const bookingInput = coverageQuery.extend({
   expectedTotal: z.number().int().min(0).max(2147483647),
   name: z.string().trim().min(1).max(160),
   email: z.email().max(254).transform((email) => email.toLowerCase()),
-  phone: z.string().trim().min(7).max(32).transform(normalizePhoneNumber).refine(isUsPhoneNumber, "Enter a US phone number."),
+  phone: z.string().trim().min(7).max(32).transform(normalizePhoneNumber),
   address: z.string().trim().min(1).max(500),
   secondaryEmail: z.email().max(254).optional(),
-  secondaryPhone: z.string().trim().min(7).max(32).transform(normalizePhoneNumber).refine(isUsPhoneNumber, "Enter a US phone number.").optional(),
+  secondaryPhone: z.string().trim().min(7).max(32).transform(normalizePhoneNumber).optional(),
   apartment: z.string().trim().min(1).max(80).optional(),
   notes: z.string().trim().max(2000),
   smsConsent: z.boolean(),
@@ -101,8 +101,8 @@ export async function reserve(input: z.infer<typeof bookingInput> | z.infer<type
   if (input.smsConsent && !smsEnabled()) {
     throw new BookingError("SMS notifications are currently unavailable. Uncheck SMS updates to continue with email.", 503);
   }
-  if (input.smsConsent && !isSmsPhoneNumber(input.phone)) {
-    throw new BookingError("Enter a valid 10-digit US phone number or an international number with its country code to receive SMS.", 422);
+  if (!isUsPhoneNumber(input.phone) || (input.secondaryPhone && !isUsPhoneNumber(input.secondaryPhone))) {
+    throw new BookingError("Enter a valid 10-digit US phone number.", 422);
   }
   const requestHash = createHash("sha256").update(JSON.stringify({ ...(input.tip === 0 ? { ...input, tip: undefined } : input), ...(admin ? { adminCreated: true } : {}) })).digest("hex");
 
