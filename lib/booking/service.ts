@@ -140,7 +140,7 @@ export async function reserve(input: z.infer<typeof bookingInput> | z.infer<type
     let employeeId: string | undefined;
     if (staffCapacityEnabled()) {
       const [available] = (await tx.execute<{ id: string }>(sql`${staffForWindow(window, input.zip)} limit 1`)).rows;
-      if (!available) throw new BookingError("No contractors are available for that window. Choose another time.", 409);
+      if (!available) throw new BookingError("No cleaners are available for that window. Choose another time.", 409);
       employeeId = available.id;
     } else {
       const [{ occupied }] = await tx.select({ occupied: count() }).from(bookings)

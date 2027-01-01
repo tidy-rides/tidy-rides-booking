@@ -1364,6 +1364,8 @@ try {
   await operator.page.getByText("Showing windows fully covered", { exact: false }).waitFor();
   assert.deepEqual(await operator.page.locator("table input[name=id]").evaluateAll((fields) => [...new Set(fields.map((field) => field.value))]), [windows[0]]);
   await operator.page.getByRole("link", { name: "Catalog and pricing" }).click();
+  assert.equal(await operator.page.getByText("Car Seat · item · Inactive", { exact: true }).count(), 0);
+  await operator.page.getByRole("link", { name: "Show archived entries" }).click();
   const seatCatalog = operator.page.locator("details").filter({ has: operator.page.getByText("Car Seat · item · Inactive", { exact: true }) });
   await seatCatalog.getByText("Car Seat · item · Inactive", { exact: true }).click();
   await seatCatalog.getByLabel("Quantity pricing (optional)").fill("2=150\n3=210\n4=270");

@@ -14,6 +14,7 @@ export async function StaffBookingChanges({ booking, window }: { booking: typeof
     </OperationForm>
     {alternatives.length > 0 && <OperationForm operation="reschedule" label="Reschedule appointment" className="mt-4 border-t border-edge pt-4">
       <input type="hidden" name="bookingId" value={booking.id} />
+      <p className="text-xs text-muted">The new time must be available for the assigned cleaner if you are rescheduling as a cleaner.</p>
       <Select label="New pickup time" name="windowId" required><option value="">Choose time</option>{alternatives.map(item => <option key={item.id} value={item.id}>{appointmentTimeLabel(item.startsAt)}</option>)}</Select>
       <Input name="reason" label="Reason shared with customer" maxLength={500} required />
     </OperationForm>}

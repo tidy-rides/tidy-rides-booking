@@ -2,7 +2,7 @@ export const jobSteps = [
   { label: "On way to Pickup", message: "Your Tidy Rides cleaner is on the way to pick up your items." },
   { label: "Arrived at Customer Location", message: "Your cleaner has arrived at your pickup location." },
   { label: "Picked Up from Customer Location", message: "Your items have been picked up." },
-  { label: "Begin Cleaning", message: "Your items have arrived at the Tidy Rides service center." },
+  { label: "Begin Cleaning", message: "Your Tidy Rides cleaner has begun cleaning your items." },
   { label: "Cleaning Completed", message: "Your cleaning is complete. We’ll let you know when your items are on their way back." },
   { label: "On Way to Drop off", message: "Your cleaner is on the way to drop off your items." },
   { label: "Dropped Off at customer location", message: "Your items have been dropped off. Thank you for booking with Tidy Rides." },

@@ -66,7 +66,7 @@ function CatalogEditor({ entry }: { entry?: typeof catalog.$inferSelect }) {
   </OperationForm>;
 }
 
-type AdminParams = { promo?: string; module?: string; page?: string; month?: string; contractor?: string; range?: string; employee?: string; from?: string; to?: string };
+type AdminParams = { archived?: string; promo?: string; module?: string; page?: string; month?: string; contractor?: string; range?: string; employee?: string; from?: string; to?: string };
 
 export default async function Page({ searchParams }: { searchParams: Promise<AdminParams> }) {
   const user = await currentUser();
@@ -84,7 +84,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Adm
       : selected === "promo-codes" ? <PromoCodes />
       : selected === "promo-report" ? <PromoReport query={query} />
       : selected === "coverage" ? <Coverage />
-      : selected === "catalog" ? <Catalog />
+      : selected === "catalog" ? <Catalog showArchived={query.archived === "1"} />
       : <AdminDashboard range={query.range} />}
   </AdminShell>;
 }
@@ -312,7 +312,7 @@ async function Coverage() {
   </div>;
 }
 
-async function Catalog() {
+async function Catalog({ showArchived }: { showArchived: boolean }) {
   const db = getDb();
   const [entries, itemExtras] = await Promise.all([
     db.select().from(catalog).where(or(inArray(catalog.kind, ["item", "extra"]), and(eq(catalog.kind, "service"), pickupAndDeliveryService))).orderBy(asc(catalog.sortOrder), asc(catalog.name)),
@@ -320,11 +320,12 @@ async function Catalog() {
   ]);
   const extras = entries.filter((entry) => entry.active && entry.kind === "extra");
   return <Panel id="catalog" title="Catalog and pricing">
+      <Link href={showArchived ? "/admin?module=catalog" : "/admin?module=catalog&archived=1"} className="mb-4 inline-block text-sm underline">{showArchived ? "Hide archived entries" : "Show archived entries"}</Link>
       <details className="mb-4 rounded-lg border border-edge p-3">
         <summary className="mb-2 cursor-pointer font-semibold">New catalog entry</summary><CatalogEditor />
       </details>
       <div className="grid gap-2">
-        {entries.filter((entry) => entry.active).map((entry) => <details className="rounded-lg border border-edge p-3" key={entry.id}>
+        {entries.filter((entry) => entry.active || showArchived).map((entry) => <details className="rounded-lg border border-edge p-3" key={entry.id}>
           <summary className="mb-2 cursor-pointer font-medium">{entry.name} · {entry.kind}{!entry.active && " · Inactive"}</summary>
           <CatalogEditor entry={entry} />
           {entry.kind === "item" && <div className="mt-4 border-t border-edge pt-4">
