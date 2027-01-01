@@ -27,7 +27,7 @@ assert.equal(reviewAfternoon(new Date("2026-03-09T22:00:00Z")).toISOString(), "2
 assert.match(morningMessage(pickup).body, /this evening at 6:00 PM PDT/);
 assert.match(hourMessage("Alex").body, /specialist, Alex, is scheduled/);
 assert.doesNotMatch(hourMessage(null).body, /undefined|null|\[Provider Name\]/);
-assert.match(progressMessage(3, null, dropoff, pickup).body, /tomorrow morning at 9:00 AM PDT/);
+assert.match(progressMessage(3, null, dropoff, pickup).body, /tomorrow morning by 9:00 AM PDT/);
 assert.match(progressMessage(3, null, pickup, dropoff).body, /on its way back/);
 assert.equal(progressMessage(2, null, dropoff, pickup), null);
 assert.match(reviewMessage().body, /https:\/\/www.google.com\/maps\/place\/Tidy\+Rides\+LLC/);
@@ -39,3 +39,20 @@ assert.ok(managementLinkActive(dropoff, new Date("2026-04-08T15:59:59Z")));
 assert.equal(managementLinkActive(dropoff, new Date("2026-04-08T16:00:00Z")), false);
 assert.match(confirmationMessage(pickup, dropoff, "https://example.test/manage-booking#" + token).body, /Pick-up: Mar 8, 2026 at 6:00 PM PDT\nDrop-off: Mar 9, 2026 by 9:00 AM PDT/);
 console.log("Passed customer message templates, business-time-zone/DST timing and capability token expiry.");
+
+assert.match(progressMessage(6, "Alex Smith", dropoff, pickup).body, /specialist, Alex,/);
+assert.doesNotMatch(progressMessage(6, "Alex Smith", dropoff, pickup).body, /Smith/);
+
+import { formatUsPhoneNumber, normalizePhoneNumber, isUsPhoneNumber } from "../lib/booking/phone.ts";
+import { jobPhotoKind, jobPhotoMaxCount, jobSteps } from "../lib/booking/progress.ts";
+for (const raw of ["5551234567", "+1 (555) 123-4567", "1-555-123-4567", "555.123.4567"]) {
+  assert.equal(formatUsPhoneNumber(raw), "(555) 123-4567");
+}
+assert.equal(normalizePhoneNumber("(555) 123-4567"), "+15551234567");
+assert.equal(isUsPhoneNumber("+447700900000"), false);
+assert.equal(jobPhotoKind(3), null);
+assert.equal(jobPhotoKind(5), "cleaning");
+assert.equal(jobPhotoKind(7), "dropoff");
+assert.equal(jobPhotoMaxCount, 10);
+assert.equal(jobSteps[3].label, "Begin Cleaning");
+assert.equal(jobSteps[4].label, "Cleaning Completed");

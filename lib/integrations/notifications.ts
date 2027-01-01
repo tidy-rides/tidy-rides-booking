@@ -151,6 +151,7 @@ export async function deliverNotifications(bookingId?: string, audience: "all" |
         if (job.event === "job-step/3" && job.attempts === 1) {
           message = progressMessage(3, null, dropoffAt(current.window.startsAt), new Date()) ?? message;
         }
+        if (current.booking.paymentStatus === "refunded" && (job.event.startsWith("reminder/") || job.event === "review_request" || job.event === "confirmed")) { await suppress(); continue; }
         if (job.event.startsWith("reminder/")) {
           const [, kind, version] = job.event.split("/");
           const window = current.window;
@@ -213,8 +214,7 @@ export async function deliverNotifications(bookingId?: string, audience: "all" |
         if (job.event === pickupPhotoEvent) {
           const [photo] = await db.select({ jpeg: pickupPhotos.jpeg }).from(pickupPhotos)
             .where(eq(pickupPhotos.bookingId, job.bookingId));
-          if (!photo) throw new DeliveryError(false);
-          attachment = { filename: "pickup-photo.jpg", content: photo.jpeg.toString("base64") };
+          if (photo) attachment = { filename: "pickup-photo.jpg", content: photo.jpeg.toString("base64") };
         }
         providerStarted = true;
         await sendEmail(job.recipient, message.subject, message.body, "booking/" + job.id, attachment);

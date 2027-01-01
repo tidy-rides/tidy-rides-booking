@@ -111,3 +111,16 @@ export const notifications = pgTable("notifications", {
   uniqueIndex("notification_event_channel").on(t.bookingId, t.event, t.channel),
   index("notification_available").on(t.availableAt).where(sql`${t.deliveredAt} is null and ${t.failedAt} is null`),
 ]);
+
+export const jobPhotos = pgTable("job_photos", {
+  id: uuid().defaultRandom().primaryKey(),
+  bookingId: uuid("booking_id").notNull().references(() => bookings.id, { onDelete: "cascade" }),
+  kind: text().$type<"cleaning" | "dropoff">().notNull(),
+  position: integer().notNull(),
+  jpeg: bytea("jpeg").notNull(),
+}, (t) => [
+  uniqueIndex("job_photos_position").on(t.bookingId, t.kind, t.position),
+  check("job_photos_kind", sql`${t.kind} in ('cleaning', 'dropoff')`),
+  check("job_photos_position_range", sql`${t.position} between 1 and 10`),
+  check("job_photos_size", sql`octet_length(${t.jpeg}) between 4 and 65000`),
+]);

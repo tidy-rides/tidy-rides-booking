@@ -3,7 +3,8 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 
 type Booking = {
-  reference: string; status: string; pickup: string; dropoff: string; timeZone: string; canChange: boolean;
+  photos: { id: string; kind: "cleaning" | "dropoff"; position: number }[];
+  reference: string; status: string; jobLabel?: string | null; pickup: string; dropoff: string; timeZone: string; canChange: boolean;
   alternatives: { id: string; startsAt: string; endsAt: string }[];
   requests: { status: string; windowId: string | null; createdAt: string }[];
 };
@@ -35,7 +36,7 @@ export function ManageBooking() {
       .catch((err) => { if (active) setError(err.message); }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, []);
-  const format = (date: string) => new Intl.DateTimeFormat("en-US", { timeZone: booking?.timeZone, dateStyle: "medium", timeStyle: "short" }).format(new Date(date));
+  const format = (date: string) => new Intl.DateTimeFormat("en-US", { timeZone: booking?.timeZone, year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" }).format(new Date(date));
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setLoading(true); setError(""); setSuccess("");
@@ -49,13 +50,14 @@ export function ManageBooking() {
     {error && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">{error}</p>}
     {loading && !booking && <p role="status">Loading your booking…</p>}
     {booking && <section className="grid gap-5 rounded-xl border border-edge bg-white p-5 sm:p-7">
-      <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-xl font-semibold">Appointment details</h2><span className="rounded-full bg-cream px-3 py-1 text-sm font-medium">{status(booking.status)}</span></div>
+      <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-xl font-semibold">Appointment details</h2><span className="rounded-full bg-cream px-3 py-1 text-sm font-medium">{booking.status === "refunded" || booking.status === "cancelled" ? status(booking.status) : booking.jobLabel ?? status(booking.status)}</span></div>
       <dl className="grid gap-4 sm:grid-cols-2">
         <div><dt className="text-sm text-muted">Pick-up</dt><dd className="font-medium">{format(booking.pickup)}</dd></div>
-        <div><dt className="text-sm text-muted">Drop-off</dt><dd className="font-medium">{format(booking.dropoff)}</dd></div>
+        <div><dt className="text-sm text-muted">Drop-off by</dt><dd className="font-medium">{format(booking.dropoff)}</dd></div>
       </dl>
       <p className="break-all text-xs text-muted">Reference: {booking.reference}</p>
-      <p className="text-xs text-muted">Keep this private booking link secure. Anyone with the link can submit a change request.</p>
+      <p className="text-xs text-muted">Keep this private booking link secure. Anyone with the link can view booking photos and submit eligible change requests.</p>
+      {(["cleaning", "dropoff"] as const).map(kind => { const photos = booking.photos.filter(photo => photo.kind === kind); return photos.length > 0 && <section key={kind}><h3 className="mb-2 font-semibold">{kind === "cleaning" ? "Cleaning Images" : "Drop off Images"}</h3><div className="grid grid-cols-2 gap-2 sm:grid-cols-3">{photos.map(photo => <PrivatePhoto key={photo.id} token={token} id={photo.id} alt={kind + " photo " + photo.position} />)}</div></section>; })}
       {booking.requests.map((item, index) => <p className="rounded-lg border border-edge p-3 text-sm" key={index}>{item.windowId ? "Rescheduling" : "Cancellation"} request · {status(item.status)}</p>)}
       {success && <p role="status" className="rounded-lg bg-cream p-3 text-sm">{success}</p>}
       {booking.canChange && !mode && <div className="flex flex-wrap gap-3">
@@ -85,4 +87,18 @@ export function ManageBooking() {
       <a className="font-medium underline" href="/sign-in">Sign in to your customer account</a>
     </section>
   </>;
+}
+
+function PrivatePhoto({ token, id, alt }: { token: string; id: string; alt: string }) {
+  const [src, setSrc] = useState("");
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let cancelled = false, url = "";
+    fetch("/api/manage-booking", { method: "POST", headers: { "Content-Type": "application/json" }, cache: "no-store", body: JSON.stringify({ action: "photo", token, photoId: id }) })
+      .then(response => { if (!response.ok) throw new Error(); return response.blob(); })
+      .then(blob => { if (!cancelled) { url = URL.createObjectURL(blob); setSrc(url); } })
+      .catch(() => { if (!cancelled) setFailed(true); });
+    return () => { cancelled = true; if (url) URL.revokeObjectURL(url); };
+  }, [token, id]);
+  return src ? <a href={src} target="_blank" rel="noreferrer"><img src={src} alt={alt} className="aspect-square w-full rounded object-cover" /></a> : <p className="text-sm">{failed ? "Photo unavailable" : "Loading photo…"}</p>;
 }

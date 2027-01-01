@@ -40,6 +40,7 @@ export async function submitOperation(_: { message: string; ok?: boolean }, form
         input.tipPresets = input.tipPresetsMajor.trim() ? input.tipPresetsMajor.split(",").map((value) => parseMoney(value.trim())) : [];
       }
     }
+    if (input.action === "progress") input.photos = form.getAll("photos");
     if (input.action === "daily-availability") input.hours = form.getAll("hours").map(Number);
     if (input.action === "weekly-availability") {
       try { input.rules = JSON.parse(String(input.rules)); }
@@ -53,7 +54,7 @@ export async function submitOperation(_: { message: string; ok?: boolean }, form
     result = await applyOperation(user, input);
     if (input.action === "my-password") await signOut();
     revalidatePath("/" + user.role);
-    if (form.get("action") === "progress") {
+    if (["progress", "refund", "cancel", "reschedule"].includes(String(form.get("action")))) {
       revalidatePath("/admin");
       revalidatePath("/employee");
       revalidatePath("/customer");

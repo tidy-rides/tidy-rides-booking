@@ -12,10 +12,10 @@ import { maxTip, maxMoney } from "@/lib/booking/price";
 import { promoCodeInput, consumesRedemption } from "@/lib/booking/promo";
 import { bookingConfig } from "@/lib/booking/config";
 import { promoCodes } from "@/lib/db/schema";
-import { jobSteps, pickupPhotoMaxBytes, pickupPhotoStep } from "@/lib/booking/progress";
-import { changes, contractorZips, pickupPhotos, shifts, employeePushSubscriptions, weeklyAvailability, availabilityExceptions, dailyAvailability } from "@/lib/db/operations";
+import { jobSteps, jobPhotoKind, jobPhotoMaxBytes, jobPhotoMaxCount } from "@/lib/booking/progress";
+import { changes, contractorZips, jobPhotos, shifts, employeePushSubscriptions, weeklyAvailability, availabilityExceptions, dailyAvailability } from "@/lib/db/operations";
 import { dispatchBookingNotifications, queueContractorAssignment, queueNotification, queueCustomerProgress, queueCustomerReminders, queueCustomerConfirmation } from "@/lib/integrations/notifications";
-import { cancelAdminDraftPayment, DraftPaymentError, stripeClient } from "@/lib/integrations/payments";
+import { cancelAdminDraftPayment, DraftPaymentError } from "@/lib/integrations/payments";
 import { allUsZipsEnabled, customerZip, nationwideWindowZip, windowMatchesZip } from "@/lib/booking/coverage";
 import { staffCapacityEnabled, staffForWindow } from "@/lib/booking/staffing";
 import { hourlyWindow, hoursFromMask, maskFromHours } from "@/lib/booking/daily-schedule";
@@ -80,7 +80,7 @@ const schemas = z.discriminatedUnion("action", [
     kind: z.enum(["service", "frequency", "item", "extra"]), name: z.string().trim().min(1).max(120),
     price: z.coerce.number().int().min(0).max(2147483647), maxQuantity: quantity, repeatMonths: z.coerce.number().int().min(0).max(120).default(0), sortOrder: z.coerce.number().int().min(0).max(2147483647), active: z.boolean(), quantityPrices, requiresMakeModel: z.boolean().default(false), tipPresets }),
   z.object({ action: z.literal("item-extras"), itemId: uuid, extraIds: z.array(uuid).max(250) }),
-  z.object({ action: z.literal("window"), zip: zip.or(z.literal(nationwideWindowZip)), serviceId: uuid, capacity: quantity, ...range }),
+  z.object({ action: z.literal("window"), zip: zip, serviceId: uuid, capacity: quantity, ...range }),
   z.object({ action: z.literal("window-settings"), id: uuid, capacity: quantity, active: z.boolean() }),
   z.object({ action: z.literal("employee"), email: z.string().trim().toLowerCase().pipe(z.email().max(254)), ...contact }),
   z.object({ action: z.literal("employee-invite"), employeeId: uuid }),
@@ -108,11 +108,12 @@ const schemas = z.discriminatedUnion("action", [
   z.object({ action: z.literal("shift"), employeeId: uuid, ...range }),
   z.object({ action: z.literal("remove-shift"), id: uuid }),
   z.object({ action: z.literal("assign"), bookingId: uuid, employeeId: uuid.or(z.literal("")) }),
-  z.object({ action: z.literal("progress"), bookingId: uuid, step: z.coerce.number().int().min(1).max(jobSteps.length), photo: z.string().max(4 * Math.ceil(pickupPhotoMaxBytes / 3)).optional() }),
+  z.object({ action: z.literal("progress"), bookingId: uuid, step: z.coerce.number().int().min(1).max(jobSteps.length), photos: z.array(z.string().max(4 * Math.ceil(jobPhotoMaxBytes / 3))).max(jobPhotoMaxCount).default([]) }),
   z.object({ action: z.literal("cash-received"), bookingId: uuid }),
   z.object({ action: z.literal("cancel-draft"), bookingId: uuid }),
   z.object({ action: z.literal("management-link"), bookingId: uuid }),
   z.object({ action: z.literal("cancel"), bookingId: uuid, reason: z.string().trim().min(1).max(500) }),
+  z.object({ action: z.literal("reschedule"), bookingId: uuid, windowId: uuid, reason: z.string().trim().min(1).max(500) }),
   z.object({ action: z.literal("refund"), bookingId: uuid }),
   z.object({ action: z.literal("change"), bookingId: uuid, windowId: uuid.or(z.literal("")), reason: z.string().trim().min(1).max(500) }),
   z.object({ action: z.literal("decision"), id: uuid, decision: z.enum(["approved", "declined"]) }),
@@ -122,7 +123,7 @@ export class PortalError extends Error {
 }
 
 type User = typeof users.$inferSelect;
-const adminActions = new Set(["promo", "catalog", "item-extras", "window", "window-settings", "employee", "employee-invite", "employee-contact", "employee-password", "employee-state", "employee-settings", "shift", "remove-shift", "assign", "cash-received", "cancel-draft", "management-link", "cancel", "refund", "decision", "add-contractor-zips", "remove-contractor-zip"]);
+const adminActions = new Set(["promo", "catalog", "item-extras", "window", "window-settings", "employee", "employee-invite", "employee-contact", "employee-password", "employee-state", "employee-settings", "shift", "remove-shift", "assign", "cash-received", "cancel-draft", "management-link", "refund", "decision", "add-contractor-zips", "remove-contractor-zip"]);
 
 const employeeActions = new Set(["my-notifications", "my-password", "update-shift", "add-availability", "withdraw-shift", "progress"]);
 
@@ -141,12 +142,22 @@ export function portalBookings(user: User, limit = 50, offset = 0) {
     .orderBy(desc(appointmentWindows.startsAt), asc(bookings.id)).limit(limit).offset(offset);
 }
 
+export function calendarBookings(user: User, from: Date, to: Date, employeeId?: string) {
+  return getDb().select({ booking: bookings, window: appointmentWindows, rate: users.payoutBasisPoints })
+    .from(bookings).innerJoin(appointmentWindows, eq(bookings.windowId, appointmentWindows.id))
+    .leftJoin(users, eq(users.id, bookings.employeeId))
+    .where(and(gte(appointmentWindows.startsAt, from), lt(appointmentWindows.startsAt, to),
+      user.role === "employee" ? and(eq(bookings.employeeId, user.id), ne(bookings.status, "awaiting_payment")) :
+      user.role === "admin" ? (employeeId ? eq(bookings.employeeId, employeeId) : undefined) : sql`false`))
+    .orderBy(asc(appointmentWindows.startsAt), asc(bookings.id));
+}
+
 type Transaction = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
 // Publish hourly windows for explicit daily schedules. Do not reopen admin-closed
 // windows or create overlapping windows; other contractors can share the same slot.
 async function publishDailyWindows(db: Transaction, employeeId: string, day: string, mask: number) {
   if (!staffCapacityEnabled() || !mask) return;
-  const zone = process.env.BOOKING_TIME_ZONE || "UTC";
+  const zone = "America/Los_Angeles";
   const [service] = await db.select({ id: catalog.id }).from(catalog).where(and(eq(catalog.kind, "service"),
     eq(catalog.active, true), pickupAndDeliveryService)).orderBy(asc(catalog.sortOrder), asc(catalog.id)).limit(1);
   if (!service) return;
@@ -212,7 +223,7 @@ export async function requestBookingLinkChange(token: string, raw: ChangeInput) 
     if (!booking) throw new PortalError("This link is invalid or has expired.", 404);
     const [window] = await tx.select().from(appointmentWindows).where(eq(appointmentWindows.id, booking.windowId));
     if (!managementLinkActive(dropoffAt(window.startsAt))) throw new PortalError("This link is invalid or has expired.", 404);
-    if (booking.status !== "confirmed") throw new PortalError("This booking is unavailable for changes.");
+    if (booking.status !== "confirmed" || booking.jobStep !== 0 || booking.paymentStatus === "refunded") throw new PortalError("This booking is unavailable for changes.");
     await submitBookingChange(tx, booking, input.data);
   });
 }
@@ -223,7 +234,8 @@ export async function applyOperation(user: User, raw: unknown) {
   const input = parsed.data;
   if (adminActions.has(input.action) && user.role !== "admin" ||
       employeeActions.has(input.action) && user.role !== "employee" ||
-      input.action === "change" && user.role !== "customer") throw new PortalError("Access denied.", 403);
+      input.action === "change" && user.role !== "customer" ||
+      ["cancel", "reschedule"].includes(input.action) && user.role === "customer") throw new PortalError("Access denied.", 403);
   if (scheduleActions.has(input.action) && (user.role === "customer" ||
       user.role === "employee" && "employeeId" in input && input.employeeId && input.employeeId !== user.id)) {
     throw new PortalError("Access denied.", 403);
@@ -306,10 +318,6 @@ export async function applyOperation(user: User, raw: unknown) {
         break;
       }
       case "window": {
-        if (input.zip === nationwideWindowZip) {
-          if (!allUsZipsEnabled()) throw new PortalError("Nationwide ZIP coverage is disabled.");
-          await db.insert(serviceAreas).values({ zip: nationwideWindowZip }).onConflictDoNothing();
-        }
         const [area] = await db.select().from(serviceAreas).where(and(eq(serviceAreas.zip, input.zip), eq(serviceAreas.active, true)));
         const [service] = await db.select().from(catalog).where(and(eq(catalog.id, input.serviceId), eq(catalog.kind, "service"),
           eq(catalog.active, true), pickupAndDeliveryService));
@@ -381,7 +389,7 @@ export async function applyOperation(user: User, raw: unknown) {
         if (!employee) throw new PortalError("Contractor was not found.", 404);
         if (input.action === "add-contractor-zips") {
           await db.insert(contractorZips).values(input.zips.map((zip) => ({ employeeId: employee.id, zip }))).onConflictDoNothing();
-          const today = Temporal.Now.plainDateISO(process.env.BOOKING_TIME_ZONE || "UTC").toString();
+          const today = Temporal.Now.plainDateISO("America/Los_Angeles").toString();
           const daily = await db.select().from(dailyAvailability).where(and(eq(dailyAvailability.employeeId, employee.id), gte(dailyAvailability.day, today)));
           for (const entry of daily) await publishDailyWindows(db, employee.id, entry.day, entry.hourMask);
         } else {
@@ -440,7 +448,7 @@ export async function applyOperation(user: User, raw: unknown) {
       case "daily-availability": {
         const employeeId = user.role === "employee" ? user.id : input.employeeId;
         if (!employeeId) throw new PortalError("Choose a contractor.", 400);
-        const zone = process.env.BOOKING_TIME_ZONE || "UTC";
+        const zone = "America/Los_Angeles";
         if (input.day < Temporal.Now.plainDateISO(zone).toString()) throw new PortalError("Choose today or a future date.", 422);
         const [employee] = await db.select({ id: users.id }).from(users).where(and(eq(users.id, employeeId), eq(users.role, "employee"), eq(users.active, true)));
         if (!employee) throw new PortalError("Choose an active contractor.", 404);
@@ -467,7 +475,7 @@ export async function applyOperation(user: User, raw: unknown) {
           eq(users.id, employeeId), eq(users.role, "employee"), eq(users.active, true),
         ));
         if (!employee) throw new PortalError("Choose an active contractor.", 404);
-        const today = Temporal.Now.plainDateISO(process.env.BOOKING_TIME_ZONE || "UTC").toString();
+        const today = Temporal.Now.plainDateISO("America/Los_Angeles").toString();
         if (input.action === "weekly-availability") {
           await db.delete(weeklyAvailability).where(eq(weeklyAvailability.employeeId, employeeId));
           if (input.rules.length) await db.insert(weeklyAvailability).values(input.rules.map((rule) => ({ ...rule, employeeId })));
@@ -549,12 +557,12 @@ export async function applyOperation(user: User, raw: unknown) {
         break;
       }
       case "progress": {
-        const pickedUp = input.step === pickupPhotoStep;
+        const kind = jobPhotoKind(input.step);
         const completed = input.step === jobSteps.length;
-        const photo = pickedUp && input.photo && /^[A-Za-z0-9+/]+={0,2}$/.test(input.photo) ? Buffer.from(input.photo, "base64") : null;
-        if (pickedUp && (!photo || photo.length < 4 || photo.length > pickupPhotoMaxBytes ||
+        const photos = input.photos.map(value => /^[A-Za-z0-9+/]+={0,2}$/.test(value) ? Buffer.from(value, "base64") : Buffer.alloc(0));
+        if ((kind && !photos.length) || (!kind && photos.length) || photos.some(photo => photo.length < 4 || photo.length > jobPhotoMaxBytes ||
             photo.readUInt16BE(0) !== 0xffd8 || photo.readUInt16BE(photo.length - 2) !== 0xffd9)) {
-          throw new PortalError("Take or choose a pickup photo before saving this step.", 422);
+          throw new PortalError("Take or upload 1–10 valid photos before completing this step.", 422);
         }
         const completion = completed ? {
           completedAt: new Date(),
@@ -564,15 +572,15 @@ export async function applyOperation(user: User, raw: unknown) {
           jobStep: input.step, status: completed ? "completed" : "in_progress", ...completion,
         }).where(and(eq(bookings.id, input.bookingId), eq(bookings.jobStep, input.step - 1),
           input.step === 1 ? inArray(bookings.status, ["confirmed", "in_progress"]) : eq(bookings.status, "in_progress"),
-          eq(bookings.employeeId, user.id),
+          eq(bookings.employeeId, user.id), ne(bookings.paymentStatus, "refunded"),
         )).returning();
         if (!updated) throw new PortalError("This job is unavailable or has already changed.");
-        if (photo) await db.insert(pickupPhotos).values({ bookingId: updated.id, jpeg: photo });
+        if (kind) await db.insert(jobPhotos).values(photos.map((jpeg, index) => ({ bookingId: updated.id, kind, position: index + 1, jpeg })));
         await queueCustomerProgress(tx, updated, input.step);
         if ([1, 3, 6, 7].includes(input.step)) customerToNotify = updated.id;
         if (completed && updated.repeatMonths) {
           const [window] = await db.select().from(appointmentWindows).where(eq(appointmentWindows.id, updated.windowId));
-          const next = nextCleaning(window.startsAt, updated.repeatMonths, process.env.BOOKING_TIME_ZONE || "UTC");
+          const next = nextCleaning(window.startsAt, updated.repeatMonths, "America/Los_Angeles");
           await db.update(bookings).set({ nextCleaningAt: next }).where(eq(bookings.id, updated.id));
           const origin = appOrigin();
           await queueNotification(tx, updated, "repeat_reminder",
@@ -615,8 +623,9 @@ export async function applyOperation(user: User, raw: unknown) {
         break;
       }
       case "cancel": {
-        const [booking] = await db.update(bookings).set({ status: "cancelled", employeeId: null }).where(and(
-          eq(bookings.id, input.bookingId), eq(bookings.status, "confirmed"),
+        const [booking] = await db.update(bookings).set({ status: "cancelled" }).where(and(
+          eq(bookings.id, input.bookingId), eq(bookings.status, "confirmed"), eq(bookings.jobStep, 0),
+          user.role === "employee" ? eq(bookings.employeeId, user.id) : undefined,
         )).returning();
         if (!booking) throw new PortalError("Only confirmed bookings can be cancelled.");
         await db.update(changes).set({ status: "declined" }).where(and(eq(changes.bookingId, booking.id), eq(changes.status, "pending")));
@@ -625,41 +634,36 @@ export async function applyOperation(user: User, raw: unknown) {
         break;
       }
       case "refund": {
-        const [booking] = await db.select().from(bookings).where(and(
-          eq(bookings.id, input.bookingId), eq(bookings.status, "cancelled"), eq(bookings.paymentMethod, "card"),
-          or(eq(bookings.paymentStatus, "paid"), eq(bookings.paymentStatus, "partially_refunded")),
-        )).for("update");
-        if (!booking?.stripePaymentIntent || booking.refundedAmount >= booking.total) {
-          throw new PortalError("This booking has no remaining card payment to refund.");
-        }
-        const refund = await stripeClient().refunds.create({
-          payment_intent: booking.stripePaymentIntent,
-          amount: booking.total - booking.refundedAmount,
-        }, { idempotencyKey: "refund/" + booking.id + "/" + booking.refundedAmount });
-        if (refund.status === "failed" || refund.status === "canceled") {
-          throw new PortalError("Stripe did not complete this refund. Check the payment in Stripe.");
-        }
+        const [booking] = await db.update(bookings).set({ paymentStatus: "refunded", refundedAmount: bookings.total }).where(and(
+          eq(bookings.id, input.bookingId), inArray(bookings.paymentStatus, ["paid", "partially_refunded"]),
+        )).returning();
+        if (!booking) throw new PortalError("Only paid bookings can be marked refunded.");
         break;
       }
       case "change": {
         const [booking] = await db.select().from(bookings).where(and(
-          eq(bookings.id, input.bookingId), ownedBy(user), eq(bookings.status, "confirmed"),
+          eq(bookings.id, input.bookingId), ownedBy(user), eq(bookings.status, "confirmed"), eq(bookings.jobStep, 0), ne(bookings.paymentStatus, "refunded"),
         )).for("update");
         if (!booking) throw new PortalError("This booking is unavailable for changes.");
         await submitBookingChange(db, booking, input);
         break;
       }
+      case "reschedule":
       case "decision": {
-        const [change] = await db.select().from(changes).where(and(eq(changes.id, input.id), eq(changes.status, "pending"))).for("update");
+        const direct = input.action === "reschedule";
+        const [change] = direct ? [{ id: null, bookingId: input.bookingId, windowId: input.windowId }] :
+          await db.select().from(changes).where(and(eq(changes.id, input.id), eq(changes.status, "pending"))).for("update");
         if (!change) throw new PortalError("This request has already been reviewed.");
-        const [booking] = await db.select().from(bookings).where(eq(bookings.id, change.bookingId)).for("update");
+        const [booking] = await db.select().from(bookings).where(and(eq(bookings.id, change.bookingId), direct && user.role === "employee" ? eq(bookings.employeeId, user.id) : undefined)).for("update");
+        if (!booking) throw new PortalError("Booking not found.", 404);
         let updatedSchedule = "";
-        if (input.decision === "approved") {
+        const decision = input.action === "reschedule" ? "approved" : input.decision;
+        if (decision === "approved") {
           const [original] = await db.select().from(appointmentWindows).where(eq(appointmentWindows.id, booking.windowId));
-          if (booking.status !== "confirmed" || original.startsAt <= new Date()) throw new PortalError("The existing appointment can no longer be changed.");
+          if (booking.status !== "confirmed" || booking.jobStep !== 0 || booking.paymentStatus === "refunded" || original.startsAt <= new Date()) throw new PortalError("The existing appointment can no longer be changed.");
           if (change.windowId) {
             const [target] = await db.select().from(appointmentWindows).where(eq(appointmentWindows.id, change.windowId)).for("update");
-            if (!target?.active || target.startsAt <= new Date() || !windowMatchesZip(target.zip, booking.serviceZip ?? original.zip) || target.serviceId !== original.serviceId) {
+            if (!target?.active || target.id === original.id || target.startsAt <= new Date() || !windowMatchesZip(target.zip, booking.serviceZip ?? original.zip) || target.serviceId !== original.serviceId) {
               throw new PortalError("The requested window is no longer available.");
             }
             const [area] = await db.select().from(serviceAreas).where(and(eq(serviceAreas.zip, target.zip), eq(serviceAreas.active, true))).for("share");
@@ -667,7 +671,7 @@ export async function applyOperation(user: User, raw: unknown) {
             if ((!area && target.zip !== nationwideWindowZip) || !service) throw new PortalError("The service or area is no longer available.");
             let employeeId: string | null = null;
             if (staffCapacityEnabled()) {
-              const [available] = (await db.execute<{ id: string }>(sql`${staffForWindow(target, booking.serviceZip ?? original.zip, booking.id)} limit 1`)).rows;
+              const [available] = (await db.execute<{ id: string }>(sql`${staffForWindow(target, booking.serviceZip ?? original.zip, booking.id, direct && user.role === "employee" ? user.id : undefined)} limit 1`)).rows;
               if (!available) throw new PortalError("No contractors are available for the requested window.");
               employeeId = available.id;
             } else {
@@ -682,11 +686,16 @@ export async function applyOperation(user: User, raw: unknown) {
             await queueCustomerReminders(tx, updated);
             if (await queueContractorAssignment(tx, updated)) assignmentToNotify = updated.id;
           } else {
-            await db.update(bookings).set({ status: "cancelled", employeeId: null }).where(eq(bookings.id, booking.id));
+            await db.update(bookings).set({ status: "cancelled" }).where(eq(bookings.id, booking.id));
           }
         }
-        await db.update(changes).set({ status: input.decision }).where(eq(changes.id, input.id));
-        await queueNotification(tx, booking, "change/" + change.id, "Your " + (change.windowId ? "rescheduling" : "cancellation") + " request was " + input.decision + "." + updatedSchedule);
+        if (direct) {
+          await db.update(changes).set({ status: "declined" }).where(and(eq(changes.bookingId, booking.id), eq(changes.status, "pending")));
+          await queueNotification(tx, booking, "rescheduled/" + (booking.scheduleVersion + 1), "Tidy Rides rescheduled your appointment. " + (input.action === "reschedule" ? input.reason : "") + updatedSchedule);
+        } else if (change.id) {
+          await db.update(changes).set({ status: decision }).where(eq(changes.id, change.id));
+          await queueNotification(tx, booking, "change/" + change.id, "Your " + (change.windowId ? "rescheduling" : "cancellation") + " request was " + decision + "." + updatedSchedule);
+        }
         customerToNotify = booking.id;
         break;
       }

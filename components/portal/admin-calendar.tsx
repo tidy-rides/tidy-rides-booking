@@ -3,7 +3,7 @@ import type { Temporal } from "@js-temporal/polyfill";
 import { and, asc, eq, gt, inArray, lt, sql } from "drizzle-orm";
 import Link from "next/link";
 import { calendarMonth, MonthCalendar, type CalendarEvent } from "./month-calendar";
-import { allUsZipsEnabled, nationwideWindowZip } from "@/lib/booking/coverage";
+import { nationwideWindowZip } from "@/lib/booking/coverage";
 import { pickupAndDeliveryService } from "@/lib/booking/fulfillment";
 import { staffCapacityEnabled } from "@/lib/booking/staffing";
 import { getDb } from "@/lib/db";
@@ -33,7 +33,6 @@ export async function AdminSchedule({ module, query }: { module: ScheduleModule;
     .from(catalog).where(and(eq(catalog.kind, "service"),
       pickupAndDeliveryService)).orderBy(asc(catalog.sortOrder), asc(catalog.name), asc(catalog.id));
   const primaryService = services.find((service) => service.active);
-  const nationwide = allUsZipsEnabled();
   const staffed = staffCapacityEnabled();
   const [windows, areas] = isShifts ? [[], []] : await Promise.all([
     services.length ? db.select().from(appointmentWindows).where(and(
@@ -55,7 +54,7 @@ export async function AdminSchedule({ module, query }: { module: ScheduleModule;
     })),
     ...blackouts.map((entry) => ({ ...entry, title: entry.email + " · Day off", unavailable: true, detail: "Day off / vacation" })),
   ] : windows.map((window) => ({
-    ...window, title: (window.zip === nationwideWindowZip ? "Nationwide" : window.zip) + (window.active ? "" : " · Closed"),
+    ...window, title: (window.zip === nationwideWindowZip ? "Cleaner ZIP coverage" : window.zip) + (window.active ? "" : " · Closed"),
     detail: <OperationForm operation="window-settings" label="Save window">
       <input type="hidden" name="id" value={window.id} />
       {staffed ? <input type="hidden" name="capacity" value={window.capacity} /> :
@@ -80,12 +79,11 @@ export async function AdminSchedule({ module, query }: { module: ScheduleModule;
             {staff.filter(({ active }) => active).map(({ id, email }) => <option key={id} value={id}>{email}</option>)}
           </Select><DateFields />
         </OperationForm> : <p className="text-sm text-muted">Add an active contractor before scheduling a shift.</p>
-        : primaryService && (nationwide || activeAreas.length > 0) ? <OperationForm operation="window" label="Publish window">
+        : primaryService && activeAreas.length > 0 ? <OperationForm operation="window" label="Publish window">
           <p className="text-sm text-muted">Start is the customer pickup time. End is the internal pickup slot boundary; drop-off is always 9 AM the next day.</p>
           <input type="hidden" name="serviceId" value={primaryService.id} />
           <div className="grid gap-3 sm:grid-cols-2">
             <Select name="zip" label="ZIP coverage" required>
-              {nationwide && <option value={nationwideWindowZip}>All US ZIP codes</option>}
               {activeAreas.map(({ zip }) => <option key={zip}>{zip}</option>)}
             </Select>
             {staffed ? <input type="hidden" name="capacity" value="1" /> : <Input type="number" min={1} name="capacity" label="Capacity" required />}

@@ -5,7 +5,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 export const employeeModules = [
   ["availability", "Availability"],
-  ["jobs", "Assigned Jobs"],
+  ["jobs", "Jobs"],
   ["notifications", "Notifications"],
   ["profile", "Profile Settings"],
 ] as const;

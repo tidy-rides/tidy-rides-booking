@@ -9,7 +9,7 @@ export function staffCapacityEnabled() {
 }
 
 export function availableStaff(start: SQLWrapper, end: SQLWrapper, zip: string, excludedBooking?: string, contractorId?: string) {
-  const zone = process.env.BOOKING_TIME_ZONE || "UTC";
+  const zone = "America/Los_Angeles";
   return sql`
     select employee.id from ${users} employee
     where employee.role = 'employee' and employee.active

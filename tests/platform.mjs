@@ -455,8 +455,13 @@ try {
   const { rows: [cancelRequest] } = await database.query("select id from booking_changes where booking_id=$1 and status='pending'", [assigned.id]);
   await details(await post("/api/portal", { action: "decision", id: cancelRequest.id, decision: "declined" }, adminCookie), 200);
   for (const step of [1,2,3,4,5,6,7]) {
-    await details(await post("/api/portal", { action: "progress", bookingId: assigned.id, step, ...(step === 3 ? { photo: "/9j/2Q==" } : {}) }, employeeCookie), 200);
+    await details(await post("/api/portal", { action: "progress", bookingId: assigned.id, step, ...([5, 7].includes(step) ? { photos: ["/9j/2Q=="] } : {}) }, employeeCookie), 200);
   }
+  const gallery = await details(await manage({ action: "view" }), 200);
+  assert.deepEqual(gallery.photos.map(photo => photo.kind).sort(), ["cleaning", "dropoff"]);
+  assert.equal((await manage({ action: "photo", photoId: gallery.photos[0].id })).status, 200);
+  assert.equal((await manage({ action: "photo", photoId: randomUUID() })).status, 404);
+  await details(await post("/api/portal", { action: "reschedule", bookingId: assigned.id, windowId: targetWindow, reason: "Already completed" }, employeeCookie), 409);
   const { rows: progressRows } = await database.query("select event,channel,body from notifications where booking_id=$1 and event like 'job-step/%' order by event,channel", [assigned.id]);
   assert.deepEqual(progressRows.map(({ event, channel }) => ({ event, channel })), [1,3,6,7].flatMap(step => ["email","sms"].map(channel => ({ event: "job-step/" + step, channel }))));
   assert.ok(progressRows.some(row => row.body.includes("Alex")));
@@ -647,7 +652,7 @@ try {
   const { rows: [offlineConfirmation] } = await database.query("select body from notifications where booking_id=$1 and event='confirmed' and channel='email'", [draftOffline.id]);
   assert.equal((await database.query("select count(*)::integer as count from notifications where booking_id=$1 and channel='sms'", [draftOffline.id])).rows[0].count, 0);
   assert.ok(offlineConfirmation.body.includes("#" + offlineToken));
-  const adminBookingsPage = await fetch(base + "/admin?module=jobs", { headers: { cookie: adminCookie } });
+  const adminBookingsPage = await fetch(base + "/admin?module=jobs&month=" + new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit" }).format(new Date(day(22))), { headers: { cookie: adminCookie } });
   assert.match(await adminBookingsPage.text(), new RegExp("manage-booking#" + offlineToken));
   // If older booking token storage is missing, recover the original from the outbox.
   await database.query("delete from booking_link_tokens where booking_id=$1", [draftOffline.id]);
@@ -979,16 +984,16 @@ try {
   }
   await mobile.getByRole("group", { name: "Choose a date" }).locator("button[aria-pressed]:enabled").first().click();
   const pickupOption = mobile.getByRole("group", { name: "Appointment window" }).getByRole("button").first();
-  assert.match(await pickupOption.innerText(), /^\d{1,2}:\d{2} [AP]M$/);
+  assert.match(await pickupOption.innerText(), /^\d{1,2}:\d{2} [AP]M P[SD]T$/);
   await pickupOption.click();
-  await mobile.getByText(/Your cleaned items will be dropped off at 9:00 AM the next day/).waitFor();
+  await mobile.getByText(/Your cleaned items will be dropped off by 9:00 AM the next day/).waitFor();
   await mobile.getByLabel("First name").fill("Fixture");
   await mobile.getByLabel("Last name").fill("Customer");
   await mobile.getByLabel("Email address", { exact: true }).fill(email);
   const phoneField = mobile.getByLabel("Phone no", { exact: true });
   await phoneField.fill("(555) 000-0000");
   await phoneField.blur();
-  assert.equal(await phoneField.inputValue(), "+15550000000");
+  assert.equal(await phoneField.inputValue(), "(555) 000-0000");
   assert.equal(await mobile.getByLabel("Secondary phone no").count(), 0);
   assert.equal(await mobile.getByLabel("Secondary email address").count(), 0);
   await mobile.getByLabel("Pickup and delivery address").fill("100 Fixture Street");
@@ -1035,13 +1040,13 @@ try {
   const embedPhone = embeddedPage.getByLabel("Phone no", { exact: true });
   await embedPhone.fill("5550000000");
   await embedPhone.blur();
-  assert.equal(await embedPhone.inputValue(), "+15550000000");
+  assert.equal(await embedPhone.inputValue(), "(555) 000-0000");
   await embedPhone.fill("+44 7700 900123");
   await embedPhone.blur();
-  assert.equal(await embedPhone.inputValue(), "+447700900123");
+  assert.equal(await embedPhone.evaluate(input => input.checkValidity()), false);
   await embedPhone.fill("+15550000000");
   await embedPhone.blur();
-  assert.equal(await embedPhone.inputValue(), "+15550000000");
+  assert.equal(await embedPhone.inputValue(), "(555) 000-0000");
   await embeddedPage.getByLabel("New credit card").check();
   await embeddedPage.getByRole("button", { name: "Save Booking" }).waitFor();
   await embeddedPage.getByText("Complete payment securely through Stripe Checkout in a new tab.").waitFor();
@@ -1132,7 +1137,7 @@ try {
   await menuButton.click();
   const drawer = pwaPage.getByRole("dialog");
   const navigation = drawer.getByRole("navigation", { name: "Employee modules" });
-  for (const name of ["Availability", "Assigned Jobs", "Notifications", "Profile Settings"]) {
+  for (const name of ["Availability", "Jobs", "Notifications", "Profile Settings"]) {
     await navigation.getByRole("link", { name, exact: true }).waitFor();
   }
   assert.equal(await navigation.getByRole("link", { name: "Service ZIP Codes" }).count(), 0);
@@ -1163,7 +1168,7 @@ try {
   await pwaPage.waitForFunction(() => navigator.serviceWorker.controller !== null, undefined, { timeout: 20000 });
   assert.equal(await pwaPage.evaluate(async () => (await navigator.serviceWorker.ready).scope), base + "/employee");
   await pwaPage.goto(base + "/employee?module=jobs");
-  await pwaPage.getByRole("heading", { name: "Assigned Jobs", exact: true }).waitFor();
+  await pwaPage.getByRole("heading", { name: "Jobs", exact: true }).waitFor();
   await staff.context.setOffline(true);
   await pwaPage.reload();
   await pwaPage.getByRole("heading", { name: "You’re offline" }).waitFor();
@@ -1238,8 +1243,8 @@ try {
   await staff.page.goto(base + "/employee?month=" + employeeMonth);
   await staff.page.getByRole("heading", { name: "Availability", exact: true }).waitFor();
   assert.equal(await staff.page.getByRole("region", { name: "Assigned jobs list" }).count(), 0);
-  await staff.page.getByRole("link", { name: "Assigned Jobs", exact: true }).click();
-  await staff.page.getByRole("heading", { name: "Assigned Jobs", exact: true }).waitFor();
+  await staff.page.getByRole("link", { name: "Jobs", exact: true }).click();
+  await staff.page.getByRole("heading", { name: "Jobs", exact: true }).waitFor();
   assert.equal(await staff.page.getByRole("region", { name: "Upcoming shifts" }).count(), 0);
   await staff.page.goto(base + "/employee?month=" + employeeMonth);
   await staff.page.setViewportSize({ width: 375, height: 700 });
@@ -1262,24 +1267,25 @@ try {
   assert.equal(calendarFile.status(), 200);
   assert.match(await calendarFile.text(), /BEGIN:VCALENDAR/);
   assert.equal((await customer.context.request.get(base + "/api/employee/calendar/" + cash.id)).status(), 403);
-  const advance = (step, expected) => operate(staff.context, { action: "progress", bookingId: cash.id, step }, expected);
+  const advance = (step, expected, photos) => operate(staff.context, { action: "progress", bookingId: cash.id, step, ...(photos ? { photos } : {}) }, expected);
   await advance(2, 409);
   await advance(1);
   await advance(1, 409);
   await advance(2);
-  await advance(3, 422);
-  await staff.page.goto(base + "/employee?module=jobs");
-  const photo = staff.page.locator('input[type="file"][capture="environment"]');
-  await photo.setInputFiles({ name: "pickup.png", mimeType: "image/png",
-    buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aN1sAAAAASUVORK5CYII=", "base64") });
-  await staff.page.getByRole("button", { name: "Arrived at Service Center", exact: true }).waitFor();
-  const { rows: [pickup] } = await database.query("select encode(jpeg, 'base64') as image from pickup_photos where booking_id=$1", [cash.id]);
-  assert.ok(pickup.image.startsWith("/9j/"));
-  await operator.page.goto(base + "/admin?module=jobs");
-  await operator.page.getByText("Picked Up from Customer Location", { exact: true }).waitFor();
-  assert.equal(await operator.page.getByRole("button", { name: "Arrived at Service Center", exact: true }).count(), 0);
+  await advance(3);
   await operate(operator.context, { action: "progress", bookingId: cash.id, step: 4 }, 403);
-  for (const step of [4, 5, 6, 7]) await advance(step);
+  await advance(4);
+  await advance(5, 422);
+  await advance(5, 400, Array(11).fill("/9j/2Q=="));
+  await advance(5, 422, ["invalid"]);
+  await advance(5, 200, ["/9j/2Q==", "/9j/2Q=="]);
+  await advance(6);
+  await advance(7, 422);
+  await advance(7, 200, ["/9j/2Q=="]);
+  const { rows: photos } = await database.query("select id, kind from job_photos where booking_id=$1 order by kind, position", [cash.id]);
+  assert.deepEqual(photos.map(photo => photo.kind), ["cleaning", "cleaning", "dropoff"]);
+  assert.equal((await staff.context.request.get(base + "/api/job-photos/" + photos[0].id)).status(), 200);
+  assert.equal((await outsider.context.request.get(base + "/api/job-photos/" + photos[0].id)).status(), 404);
   const { rows: queuedSteps } = await database.query(
     "select event, channel from notifications where booking_id=$1 and event like 'job-step/%' order by event,channel", [cash.id]);
   assert.deepEqual(queuedSteps, [1,3,6,7].flatMap(step => ["email","sms"].map(channel => ({ event: "job-step/" + step, channel }))));
@@ -1358,6 +1364,8 @@ try {
   await operator.page.getByText("Showing windows fully covered", { exact: false }).waitFor();
   assert.deepEqual(await operator.page.locator("table input[name=id]").evaluateAll((fields) => [...new Set(fields.map((field) => field.value))]), [windows[0]]);
   await operator.page.getByRole("link", { name: "Catalog and pricing" }).click();
+  assert.equal(await operator.page.getByText("Car Seat · item · Inactive", { exact: true }).count(), 0);
+  await operator.page.getByRole("link", { name: "Show archived entries" }).click();
   const seatCatalog = operator.page.locator("details").filter({ has: operator.page.getByText("Car Seat · item · Inactive", { exact: true }) });
   await seatCatalog.getByText("Car Seat · item · Inactive", { exact: true }).click();
   await seatCatalog.getByLabel("Quantity pricing (optional)").fill("2=150\n3=210\n4=270");
@@ -1376,7 +1384,7 @@ try {
   await operator.page.getByRole("status").getByText("Saved.", { exact: true }).waitFor();
   const storefront = await browser.newPage();
   const openItem = async () => {
-    await storefront.goto(base + "/book", { waitUntil: "networkidle" });
+    await storefront.goto(base + "/book", { waitUntil: "domcontentloaded" });
     await storefront.getByRole("button", { name: "Add one Stroller" }).click();
   };
   await openItem();
@@ -1454,6 +1462,7 @@ try {
   await details(await book({ ...direct, requestId: randomUUID(), phone: "+15550000", smsConsent: true }), 422);
   await details(await book({ ...direct, requestId: randomUUID(), phone: "555-000-000", smsConsent: true }), 422);
   await details(await book({ ...direct, requestId: randomUUID(), phone: "5550000000 ext 2", smsConsent: true }), 422);
+  await details(await book({ ...direct, requestId: randomUUID(), phone: "+447700900123", smsConsent: false }), 422);
   const pendingRaw = { ...direct, requestId: randomUUID(), phone: "555.000.0000", smsConsent: true };
   const expiredDirect = await details(await book(pendingRaw), 201);
   const { rows: [normalized] } = await database.query("select phone, sms_consent from bookings where id=$1", [expiredDirect.id]);
@@ -1491,8 +1500,6 @@ try {
   const { rows: [sentSteps] } = await database.query(
     "select count(*)::integer as count from notifications where booking_id=$1 and event like 'job-step/%' and delivered_at is not null", [cash.id]);
   assert.equal(sentSteps.count, 4);
-  assert.ok(messages.some((message) => message.attachments?.some(
-    ({ filename, content }) => filename === "pickup-photo.jpg" && content === pickup.image.replace(/\s/g, ""))));
   await customer.page.goto(base + "/customer");
   await customer.page.getByRole("button", { name: "Sign out" }).click();
   await customer.page.waitForURL(base + "/sign-in");
@@ -1500,7 +1507,9 @@ try {
   console.log("Passed Quo SMS acceptance, transient rate-limit retry, and sign-out checks");
   const nationalStart = day(10);
   const nationalEnd = new Date(Date.parse(nationalStart) + 3600000).toISOString();
-  await operate(operator.context, { action: "window", zip: "00000", serviceId: service, capacity: 1, startsAt: nationalStart, endsAt: nationalEnd });
+  await operate(operator.context, { action: "window", zip: "00000", serviceId: service, capacity: 1, startsAt: nationalStart, endsAt: nationalEnd }, 400);
+  await database.query("insert into service_areas (zip) values ('00000') on conflict do nothing");
+  await database.query("insert into appointment_windows (zip, service_id, capacity, starts_at, ends_at) values ('00000', $1, 1, $2, $3)", [service, nationalStart, nationalEnd]);
   const lookup = async (zip) => (await fetch(base + "/api/availability?zip=" + zip + "&serviceId=" + service)).json();
   const firstZip = await lookup("10001");
   const otherZip = await lookup("96813");
@@ -1610,8 +1619,11 @@ try {
   const priorityEnd = new Date(Date.parse(priorityStart) + 3600000).toISOString();
   await operate(operator.context, { action: "window", zip: "92626", serviceId: service, capacity: 1,
     startsAt: priorityStart, endsAt: priorityEnd });
+  // New nationwide windows are rejected; seed a legacy window to exercise shared capacity.
   await operate(operator.context, { action: "window", zip: "00000", serviceId: service, capacity: 1,
-    startsAt: priorityStart, endsAt: priorityEnd });
+    startsAt: priorityStart, endsAt: priorityEnd }, 400);
+  await database.query("insert into appointment_windows (zip,service_id,starts_at,ends_at,capacity) values ('00000',$1,$2,$3,1)",
+    [service, priorityStart, priorityEnd]);
   await operate(contractor, { action: "add-availability", startsAt: priorityStart, endsAt: priorityEnd });
   await operate(operator.context, { action: "shift", employeeId: calendarContractor, startsAt: priorityStart, endsAt: priorityEnd });
   const { rows: [foreignShift] } = await database.query("select id from shifts where employee_id=$1 and starts_at=$2",

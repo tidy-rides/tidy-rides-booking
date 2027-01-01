@@ -12,7 +12,7 @@ export function bookingPrivacyUrl() {
 
 export function bookingConfig() {
   const currency = process.env.BOOKING_CURRENCY;
-  const timeZone = process.env.BOOKING_TIME_ZONE;
+  const timeZone = "America/Los_Angeles";
   const externalTermsUrl = process.env.BOOKING_TERMS_URL?.trim();
   const origin = appOrigin();
   const termsUrl = externalTermsUrl || (origin && origin + "/booking-terms/v3");

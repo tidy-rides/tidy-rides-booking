@@ -247,3 +247,5 @@
 
 .booking-branded .booking-intro .booking-contact { color: var(--color-ink); font-weight: 600; }
 .booking-contact a { text-decoration: underline; text-underline-offset: 3px; }
+
+@media (min-width: 1024px) { .booking-sidebar { align-self: stretch; display: flex; flex-direction: column; } .booking-summary { position: sticky; top: 24px; z-index: 1; } }

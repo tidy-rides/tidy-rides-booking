@@ -11,7 +11,7 @@ import { pickupAndDeliveryService } from "./fulfillment";
 import { availablePromo, promoCodeInput } from "./promo";
 import { itemTotal, maxMoney, maxTip, promoDiscount, taxFor } from "./price";
 import { bookingConfig } from "./config";
-import { isSmsPhoneNumber, normalizePhoneNumber } from "./phone";
+import { isUsPhoneNumber, normalizePhoneNumber } from "./phone";
 import { paymentMethods, checkout, directPayment, stripePublishableKey } from "@/lib/integrations/payments";
 import { dispatchBookingNotifications, queueContractorAssignment, queueCustomerConfirmation } from "@/lib/integrations/notifications";
 import { ensureBookingLink } from "./booking-links";
@@ -101,8 +101,8 @@ export async function reserve(input: z.infer<typeof bookingInput> | z.infer<type
   if (input.smsConsent && !smsEnabled()) {
     throw new BookingError("SMS notifications are currently unavailable. Uncheck SMS updates to continue with email.", 503);
   }
-  if (input.smsConsent && !isSmsPhoneNumber(input.phone)) {
-    throw new BookingError("Enter a valid 10-digit US phone number or an international number with its country code to receive SMS.", 422);
+  if (!isUsPhoneNumber(input.phone) || (input.secondaryPhone && !isUsPhoneNumber(input.secondaryPhone))) {
+    throw new BookingError("Enter a valid 10-digit US phone number.", 422);
   }
   const requestHash = createHash("sha256").update(JSON.stringify({ ...(input.tip === 0 ? { ...input, tip: undefined } : input), ...(admin ? { adminCreated: true } : {}) })).digest("hex");
 
@@ -140,7 +140,7 @@ export async function reserve(input: z.infer<typeof bookingInput> | z.infer<type
     let employeeId: string | undefined;
     if (staffCapacityEnabled()) {
       const [available] = (await tx.execute<{ id: string }>(sql`${staffForWindow(window, input.zip)} limit 1`)).rows;
-      if (!available) throw new BookingError("No contractors are available for that window. Choose another time.", 409);
+      if (!available) throw new BookingError("No cleaners are available for that window. Choose another time.", 409);
       employeeId = available.id;
     } else {
       const [{ occupied }] = await tx.select({ occupied: count() }).from(bookings)

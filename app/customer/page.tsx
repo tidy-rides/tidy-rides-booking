@@ -18,13 +18,13 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ p
     .where(inArray(changes.bookingId, shown.map(({ booking }) => booking.id))).orderBy(desc(changes.createdAt)) : [];
   const cards = await Promise.all(shown.map(async ({ booking, window }) => {
     const pending = requests.some((request) => request.bookingId === booking.id && request.status === "pending");
-    const canChange = booking.status === "confirmed" && window.startsAt > new Date() && !pending;
+    const canChange = booking.status === "confirmed" && booking.jobStep === 0 && booking.paymentStatus !== "refunded" && window.startsAt > new Date() && !pending;
     const alternatives = canChange ? (await listWindows({ zip: booking.serviceZip ?? window.zip, serviceId: window.serviceId })).windows.filter((item) => item.id !== window.id) : [];
-    return <BookingCard key={booking.id} booking={booking} window={window} showPayment>
+    return <BookingCard key={booking.id} booking={booking} window={window} showPayment showPhotos>
       {requests.filter((request) => request.bookingId === booking.id).map((request) => <p key={request.id} className="text-sm">
         {request.windowId ? "Reschedule" : "Cancellation"} request · {displayStatus(request.status)}
       </p>)}
-      {booking.nextCleaningAt && <p className="text-sm">Suggested next cleaning on {booking.nextCleaningAt.toLocaleDateString("en", { timeZone: process.env.BOOKING_TIME_ZONE || "UTC" })}. <a href="/book" className="underline">Book again</a>.</p>}
+      {booking.nextCleaningAt && <p className="text-sm">Suggested next cleaning on {booking.nextCleaningAt.toLocaleDateString("en", { timeZone: "America/Los_Angeles" })}. <a href="/book" className="underline">Book again</a>.</p>}
       {canChange && <details className="rounded-lg border border-edge p-3">
         <summary className="cursor-pointer font-medium">Request a booking change</summary>
         <OperationForm operation="change" label="Send request" className="mt-3">

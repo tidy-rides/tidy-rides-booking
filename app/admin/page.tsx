@@ -1,3 +1,6 @@
+import { JobsCalendar } from "@/components/portal/jobs-calendar";
+import { calendarMonth } from "@/components/portal/month-calendar";
+import { StaffBookingChanges } from "@/components/portal/staff-booking-changes";
 import { dropoffAt, appointmentTimeLabel } from "@/lib/booking/appointment-times";
 import Link from "next/link";
 import { bookingConfig } from "@/lib/booking/config";
@@ -17,10 +20,10 @@ import { managementLinkActive } from "@/lib/booking/manage-token";
 import { BookingForm } from "@/components/booking-form";
 import { PrivateLink } from "@/components/portal/private-link";
 import "@/components/booking.css";
-import { portalBookings } from "@/lib/portal/operations";
-import { BookingCard } from "@/components/portal/booking";
+import { calendarBookings } from "@/lib/portal/operations";
+import { bookingEarnings, BookingCard } from "@/components/portal/booking";
 import { OperationForm } from "@/components/portal/form";
-import { DateFields, Input, Panel, Pagination, Select, Toggle, pageNumber } from "@/components/portal/shared";
+import { DateFields, Input, Panel, moneyLabel, Pagination, Select, Toggle, pageNumber } from "@/components/portal/shared";
 
 import { ZipCoverageLookup } from "@/components/portal/zip-coverage-lookup";
 import { PromoCodes, PromoReport } from "@/components/portal/promo-codes";
@@ -63,7 +66,7 @@ function CatalogEditor({ entry }: { entry?: typeof catalog.$inferSelect }) {
   </OperationForm>;
 }
 
-type AdminParams = { promo?: string; module?: string; page?: string; month?: string; contractor?: string; range?: string; employee?: string; from?: string; to?: string };
+type AdminParams = { archived?: string; promo?: string; module?: string; page?: string; month?: string; contractor?: string; range?: string; employee?: string; from?: string; to?: string };
 
 export default async function Page({ searchParams }: { searchParams: Promise<AdminParams> }) {
   const user = await currentUser();
@@ -73,7 +76,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Adm
   const selected = query.module ?? "dashboard";
   return <AdminShell selected={selected} email={user.email}>
     {selected === "create-booking" ? <CreateBooking />
-      : selected === "jobs" ? <Jobs user={user} page={pageNumber(query.page)} />
+      : selected === "jobs" ? <Jobs user={user} query={query} />
       : selected === "requests" ? <Requests />
       : selected === "contractors" ? <Contractors />
       : selected === "schedule" || selected === "windows" ? <AdminSchedule module={selected} query={query} />
@@ -81,7 +84,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Adm
       : selected === "promo-codes" ? <PromoCodes />
       : selected === "promo-report" ? <PromoReport query={query} />
       : selected === "coverage" ? <Coverage />
-      : selected === "catalog" ? <Catalog />
+      : selected === "catalog" ? <Catalog showArchived={query.archived === "1"} />
       : <AdminDashboard range={query.range} />}
   </AdminShell>;
 }
@@ -105,8 +108,11 @@ function getStaff() {
   }).from(users).where(eq(users.role, "employee")).orderBy(asc(users.email));
 }
 
-async function Jobs({ user, page }: { user: NonNullable<Awaited<ReturnType<typeof currentUser>>>; page: number }) {
-  const [staff, jobs] = await Promise.all([getStaff(), portalBookings(user, 21, (page - 1) * 20)]);
+async function Jobs({ user, query }: { user: NonNullable<Awaited<ReturnType<typeof currentUser>>>; query: AdminParams }) {
+  const calendar = calendarMonth(query.month);
+  const staff = await getStaff();
+  const contractor = staff.find(item => item.id === query.contractor);
+  const jobs = await calendarBookings(user, calendar.from, calendar.to, contractor?.id);
   const links = jobs.length ? await getDb().select().from(bookingLinkTokens).where(inArray(bookingLinkTokens.bookingId, jobs.map(({ booking }) => booking.id))) : [];
   const byBooking = new Map(links.map(({ bookingId, token }) => [bookingId, token]));
   const origin = appOrigin();
@@ -121,13 +127,18 @@ async function Jobs({ user, page }: { user: NonNullable<Awaited<ReturnType<typeo
   const staffed = staffCapacityEnabled();
   return <Panel id="jobs" title="Bookings">
       <a href="/admin?module=create-booking" className="mb-4 inline-block rounded-lg bg-ink px-4 py-2 font-semibold text-cream">Create booking</a>
-      {!jobs.length && <p className="text-muted">No bookings on this page.</p>}
-      {jobs.slice(0, 20).map(({ booking, window }) => {
+      <form action="/admin" className="mb-4 flex flex-wrap items-end gap-2">
+        <input type="hidden" name="module" value="jobs" /><input type="hidden" name="month" value={calendar.monthValue(calendar.month)} />
+        <Select label="Filter by contractor" name="contractor" defaultValue={contractor?.id ?? ""}><option value="">All contractors</option>{staff.map(item => <option key={item.id} value={item.id}>{item.email}</option>)}</Select>
+        <button type="submit" className="rounded-lg border border-edge px-3 py-2">Filter</button>
+      </form>
+      <JobsCalendar calendar={calendar} base={"/admin?module=jobs" + (contractor ? "&contractor=" + contractor.id : "")} events={jobs.map(({ booking, window, rate }) => {
         const covering = staffByZip.get(booking.serviceZip ?? window.zip);
         const options = staff.filter((employee) => employee.active && covering?.has(employee.id));
         const assigned = staff.find(({ id }) => id === booking.employeeId);
+        const payout = bookingEarnings(booking, rate);
         const selected = options.some(({ id }) => id === booking.employeeId) ? booking.employeeId! : "";
-        return <BookingCard key={booking.id} booking={booking} window={window} showContact showPayment>
+        return { id: booking.id, startsAt: window.startsAt, earnings: payout === null ? "Share unset" : moneyLabel(payout, booking.currency), title: booking.name + (assigned ? " · " + (assigned.displayName ?? assigned.email) : ""), muted: window.startsAt < new Date() || ["completed", "cancelled"].includes(booking.status) || booking.paymentStatus === "refunded", detail: <BookingCard key={booking.id} booking={booking} window={window} showContact showPayment showPhotos payoutRate={rate}>
         <p className="text-sm text-muted">Terms: {booking.termsAcceptedAt ? <>Accepted {booking.termsAcceptedAt.toISOString().replace("T", " ").replace("Z", " UTC")} · <a href={booking.termsUrl} target="_blank" rel="noopener noreferrer" className="underline">{booking.termsVersion ?? "Historical version not recorded"}</a></> : "Not yet accepted"}</p>
         {booking.adminCreated && booking.status === "awaiting_payment" && <p className="text-sm font-medium">Draft · Timeslot reserved until payment or cancellation.</p>}
         {origin && managementLinkActive(dropoffAt(window.startsAt)) && <details className="rounded-lg border border-edge p-3">
@@ -154,26 +165,20 @@ async function Jobs({ user, page }: { user: NonNullable<Awaited<ReturnType<typeo
             {options.map(({ id, email }) => <option key={id} value={id}>{email}</option>)}
           </Select>
         </OperationForm> : <p className="text-sm text-muted">No active contractor covers this ZIP code.</p>)}
-        {booking.status === "confirmed" && <details className="rounded-lg border border-edge p-3">
-          <summary className="cursor-pointer text-sm font-medium">Cancel booking</summary>
-          <OperationForm operation="cancel" label="Cancel booking" className="mt-3">
-            <input type="hidden" name="bookingId" value={booking.id} />
-            <Input name="reason" label="Reason shared with customer" maxLength={500} required />
-          </OperationForm>
-        </details>}
+        <StaffBookingChanges booking={booking} window={window} />
         <div className="flex flex-wrap gap-3">
           {booking.paymentMethod === "cash" && booking.paymentStatus === "due" && booking.status !== "cancelled" &&
             <OperationForm operation="cash-received" label={booking.adminCreated ? "Record offline payment and confirm" : "Record cash received"}>
               <input type="hidden" name="bookingId" value={booking.id} />
             </OperationForm>}
-          {booking.status === "cancelled" && booking.paymentMethod === "card" && ["paid", "partially_refunded"].includes(booking.paymentStatus) &&
-            <OperationForm operation="refund" label="Refund remaining card payment">
+          {["paid", "partially_refunded"].includes(booking.paymentStatus) &&
+            <OperationForm operation="refund" label="Mark as refunded">
+              <p className="text-sm">Only use after completing a full refund externally in Stripe or offline.</p>
               <input type="hidden" name="bookingId" value={booking.id} />
             </OperationForm>}
         </div>
-      </BookingCard>;
-      })}
-      <Pagination page={page} next={jobs.length > 20} href="?module=jobs" />
+      </BookingCard> };
+      })} />
     </Panel>;
 }
 
@@ -307,19 +312,20 @@ async function Coverage() {
   </div>;
 }
 
-async function Catalog() {
+async function Catalog({ showArchived }: { showArchived: boolean }) {
   const db = getDb();
   const [entries, itemExtras] = await Promise.all([
     db.select().from(catalog).where(or(inArray(catalog.kind, ["item", "extra"]), and(eq(catalog.kind, "service"), pickupAndDeliveryService))).orderBy(asc(catalog.sortOrder), asc(catalog.name)),
     db.select().from(catalogItemExtras),
   ]);
-  const extras = entries.filter((entry) => entry.kind === "extra");
+  const extras = entries.filter((entry) => entry.active && entry.kind === "extra");
   return <Panel id="catalog" title="Catalog and pricing">
+      <Link href={showArchived ? "/admin?module=catalog" : "/admin?module=catalog&archived=1"} className="mb-4 inline-block text-sm underline">{showArchived ? "Hide archived entries" : "Show archived entries"}</Link>
       <details className="mb-4 rounded-lg border border-edge p-3">
         <summary className="mb-2 cursor-pointer font-semibold">New catalog entry</summary><CatalogEditor />
       </details>
       <div className="grid gap-2">
-        {entries.map((entry) => <details className="rounded-lg border border-edge p-3" key={entry.id}>
+        {entries.filter((entry) => entry.active || showArchived).map((entry) => <details className="rounded-lg border border-edge p-3" key={entry.id}>
           <summary className="mb-2 cursor-pointer font-medium">{entry.name} · {entry.kind}{!entry.active && " · Inactive"}</summary>
           <CatalogEditor entry={entry} />
           {entry.kind === "item" && <div className="mt-4 border-t border-edge pt-4">

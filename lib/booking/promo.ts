@@ -11,7 +11,7 @@ type Transaction = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]
 export async function availablePromo(db: ReturnType<typeof getDb> | Transaction, code: string, currency: string, lock = false) {
   const query = db.select().from(promoCodes).where(eq(promoCodes.code, code));
   const [promo] = lock ? await query.for("update") : await query;
-  const today = Temporal.Now.plainDateISO(process.env.BOOKING_TIME_ZONE || "UTC").toString();
+  const today = Temporal.Now.plainDateISO("America/Los_Angeles").toString();
   if (!promo || !promo.active || promo.currency !== currency ||
       (promo.startsOn && promo.startsOn > today) || (promo.endsOn && promo.endsOn < today)) return null;
   if (promo.maxUses !== null) {
