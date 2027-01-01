@@ -19,7 +19,7 @@ export function Toggle({ label, checked = false }: { label: string; checked?: bo
 }
 
 export function DateFields({ shift }: { shift?: { startsAt: Date; endsAt: Date } } = {}) {
-  const zone = process.env.BOOKING_TIME_ZONE || "UTC";
+  const zone = "America/Los_Angeles";
   const local = (value?: Date) => value && Temporal.Instant.fromEpochMilliseconds(value.getTime())
     .toZonedDateTimeISO(zone).toPlainDateTime().toString({ smallestUnit: "minute" });
   return <div className="grid gap-3 sm:grid-cols-2">

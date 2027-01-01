@@ -1,5 +1,5 @@
 import { Temporal } from "@js-temporal/polyfill";
-import { and, asc, eq, gte, lt, sql } from "drizzle-orm";
+import { and, asc, eq, gte, lt, ne, sql } from "drizzle-orm";
 import { contractorPayout } from "@/lib/booking/price";
 import { getDb } from "@/lib/db";
 import { appointmentWindows, bookings, users } from "@/lib/db/schema";
@@ -20,16 +20,16 @@ export async function PayoutReport({ query }: { query: { employee?: string; from
   const end = reportDate(query.to);
   const invalid = Boolean((query.from && !start) || (query.to && !end) ||
     (start && end && Temporal.PlainDate.compare(start, end) > 0) || (query.employee && !selected));
-  const zone = process.env.BOOKING_TIME_ZONE || "UTC";
+  const zone = "America/Los_Angeles";
   const instant = (date: Temporal.PlainDate) => new Date(date.toZonedDateTime(zone).epochMilliseconds);
   const jobDate = sql<Date>`coalesce(${bookings.completedAt}, ${appointmentWindows.startsAt})`
     .mapWith(appointmentWindows.startsAt);
   const jobs = invalid ? [] : await db.select({
-    id: bookings.id, employeeId: users.id, email: users.email, total: bookings.total, tax: bookings.tax, discountAmount: bookings.discountAmount, transportFee: bookings.transportFee, tip: bookings.tip, currency: bookings.currency,
+    lines: bookings.lines, promoCode: bookings.promoCode, id: bookings.id, employeeId: users.id, email: users.email, total: bookings.total, tax: bookings.tax, discountAmount: bookings.discountAmount, transportFee: bookings.transportFee, tip: bookings.tip, currency: bookings.currency,
     rate: bookings.completedPayoutBasisPoints, currentRate: users.payoutBasisPoints, date: jobDate,
   }).from(bookings).innerJoin(users, eq(users.id, bookings.employeeId))
     .innerJoin(appointmentWindows, eq(appointmentWindows.id, bookings.windowId))
-    .where(and(eq(bookings.status, "completed"), eq(users.role, "employee"),
+    .where(and(eq(bookings.status, "completed"), ne(bookings.paymentStatus, "refunded"), eq(users.role, "employee"),
       selected ? eq(users.id, selected.id) : undefined,
       start ? gte(jobDate, instant(start)) : undefined,
       end ? lt(jobDate, instant(end.add({ days: 1 }))) : undefined))
@@ -81,11 +81,11 @@ export async function PayoutReport({ query }: { query: { employee?: string; from
           <summary className="cursor-pointer font-medium">View job breakdown</summary>
           <div className="mt-3 overflow-x-auto">
             <table className="w-full min-w-[44rem] text-left text-sm">
-              <thead className="bg-cream"><tr>{["Date", "Contractor", "Booking reference", "Price", "Discount", "Transport", "Tip", "Share", "Payout"].map((label) =>
+              <thead className="bg-cream"><tr>{["Date", "Contractor", "Booking reference", "Items", "Promo code", "Price", "Discount", "Transport", "Tip", "Share", "Payout"].map((label) =>
                 <th scope="col" key={label} className="p-2">{label}</th>)}</tr></thead>
               <tbody>{details.map((job) => <tr key={job.id} className="border-b border-edge">
                 <td className="p-2 whitespace-nowrap">{formatDate.format(job.date)}</td>
-                <td className="p-2">{job.email}</td><th scope="row" className="p-2 font-normal">{job.id}</th>
+                <td className="p-2">{job.email}</td><th scope="row" className="p-2 font-normal">{job.id}</th><td className="p-2">{job.lines.map(line => line.quantity + " × " + line.name).join(", ")}</td><td className="p-2">{job.promoCode ?? "—"}</td>
                 <td className="p-2 tabular-nums">{moneyLabel(job.total, job.currency)}</td>
                 <td className="p-2 tabular-nums">{moneyLabel(job.discountAmount, job.currency)}</td>
                 <td className="p-2 tabular-nums">{job.transportFee === null ? "—" : moneyLabel(job.transportFee, job.currency)}</td>

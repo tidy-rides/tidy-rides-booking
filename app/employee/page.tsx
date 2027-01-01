@@ -1,7 +1,9 @@
+import { JobsCalendar } from "@/components/portal/jobs-calendar";
+import { StaffBookingChanges } from "@/components/portal/staff-booking-changes";
 import Link from "next/link";
 import { requireRole } from "@/lib/auth/session";
-import { portalBookings } from "@/lib/portal/operations";
-import { BookingCard, ProgressForm } from "@/components/portal/booking";
+import { calendarBookings } from "@/lib/portal/operations";
+import { bookingEarnings, BookingCard, ProgressForm } from "@/components/portal/booking";
 import { calendarMonth } from "@/components/portal/month-calendar";
 import { EmployeeShell } from "@/components/portal/employee-shell";
 import { logoutEmployee } from "./login/actions";
@@ -10,7 +12,7 @@ import { RecurringAvailability } from "@/components/portal/recurring-availabilit
 import { DailyCalendar } from "@/components/portal/daily-calendar";
 import { BookingCalendarLinks } from "@/components/portal/booking-calendar-links";
 import { OperationForm } from "@/components/portal/form";
-import { Panel, Pagination, pageNumber, Input } from "@/components/portal/shared";
+import { Panel, moneyLabel, Pagination, pageNumber, Input } from "@/components/portal/shared";
 
 import { EmployeePushSettings } from "@/components/portal/employee-notifications";
 import { pushPublicKey } from "@/lib/integrations/push";
@@ -22,7 +24,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Que
   const query = await searchParams;
   const selected = query.module === "jobs" || query.module === "notifications" || query.module === "profile" ? query.module : "availability";
   return <EmployeeShell selected={selected} email={user.email} displayName={user.contractorDisplayName}>
-    {selected === "jobs" ? <AssignedJobs user={user} page={pageNumber(query.page)} />
+    {selected === "jobs" ? <AssignedJobs user={user} month={query.month} />
       : selected === "notifications" ? <NotificationSettings user={user} />
       : selected === "profile" ? <Profile user={user} />
       : <Availability employeeId={user.id} query={query} />}
@@ -50,16 +52,20 @@ async function Availability({ employeeId, query }: { employeeId: string; query: 
   </div>;
 }
 
-async function AssignedJobs({ user, page }: { user: Awaited<ReturnType<typeof requireRole>>; page: number }) {
-  const jobs = await portalBookings(user, 21, (page - 1) * 20);
-  return <section aria-label="Assigned jobs list" className="min-w-0 rounded-xl border border-edge bg-white p-4 sm:p-6">
-    {!jobs.length && <p className="text-muted">No jobs on this page.</p>}
-    {jobs.slice(0, 20).map(({ booking, window }) => <BookingCard key={booking.id} booking={booking} window={window} showContact>
-      {booking.status !== "cancelled" && <BookingCalendarLinks bookingId={booking.id} startsAt={window.startsAt} endsAt={window.endsAt} />}
-      <ProgressForm id={booking.id} status={booking.status} jobStep={booking.jobStep} />
-    </BookingCard>)}
-    <Pagination page={page} next={jobs.length > 20} href="?module=jobs" />
-  </section>;
+async function AssignedJobs({ user, month }: { user: Awaited<ReturnType<typeof requireRole>>; month?: string }) {
+  const calendar = calendarMonth(month);
+  const jobs = await calendarBookings(user, calendar.from, calendar.to);
+  return <Panel title="Job calendar">
+    <JobsCalendar calendar={calendar} base="/employee?module=jobs" events={jobs.map(({ booking, window, rate }) => ({
+      id: booking.id, startsAt: window.startsAt, title: booking.name, earnings: bookingEarnings(booking, rate) === null ? "Share unset" : moneyLabel(bookingEarnings(booking, rate)!, booking.currency),
+      muted: window.startsAt < new Date() || ["cancelled", "completed"].includes(booking.status) || booking.paymentStatus === "refunded",
+      detail: <BookingCard booking={booking} window={window} showContact payoutRate={rate} showPhotos>
+        {booking.status !== "cancelled" && <BookingCalendarLinks bookingId={booking.id} startsAt={window.startsAt} endsAt={window.endsAt} />}
+        <ProgressForm id={booking.id} status={booking.status} jobStep={booking.jobStep} paymentStatus={booking.paymentStatus} />
+        <StaffBookingChanges booking={booking} window={window} />
+      </BookingCard>,
+    }))} />
+  </Panel>;
 }
 
 function NotificationSettings({ user }: { user: Awaited<ReturnType<typeof requireRole>> }) {

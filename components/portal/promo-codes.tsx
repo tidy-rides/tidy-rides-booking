@@ -57,7 +57,7 @@ export async function PromoReport({ query }: { query: { promo?: string; from?: s
   const selected = codes.find(row => row.id === query.promo);
   const start = parseDate(query.from), end = parseDate(query.to);
   const invalid = Boolean((query.promo && !selected) || (query.from && !start) || (query.to && !end) || (start && end && Temporal.PlainDate.compare(start, end) > 0));
-  const zone = process.env.BOOKING_TIME_ZONE || "UTC";
+  const zone = "America/Los_Angeles";
   const instant = (day: Temporal.PlainDate) => new Date(day.toZonedDateTime(zone).epochMilliseconds);
   const filter = and(isNotNull(bookings.promoCodeId), selected ? eq(bookings.promoCodeId, selected.id) : undefined,
     start ? gte(bookings.createdAt, instant(start)) : undefined, end ? lt(bookings.createdAt, instant(end.add({ days: 1 }))) : undefined);
@@ -69,7 +69,7 @@ export async function PromoReport({ query }: { query: { promo?: string; from?: s
   const groups = new Map<string, { code: string; currency: string; uses: number; original: number; discount: number; collected: number; payout: number; missing: number }>();
   const details = rows.map(row => {
     const used = Boolean(row.paidAt || (row.status !== "cancelled" && row.paymentStatus !== "expired"));
-    const payout = row.status === "completed" ? contractorPayout(row, row.rate ?? row.currentRate) : null;
+    const payout = row.status === "completed" && row.paymentStatus !== "refunded" ? contractorPayout(row, row.rate ?? row.currentRate) : null;
     const key = row.code + ":" + row.currency;
     const group = groups.get(key) ?? { code: row.code ?? "", currency: row.currency, uses: 0, original: 0, discount: 0, collected: 0, payout: 0, missing: 0 };
     if (used) {
@@ -78,7 +78,7 @@ export async function PromoReport({ query }: { query: { promo?: string; from?: s
       group.discount += row.discountAmount;
     }
     if (row.paidAt) group.collected += row.total - row.refunded;
-    if (row.status === "completed") { group.payout += payout ?? 0; if (payout === null) group.missing++; }
+    if (row.status === "completed" && row.paymentStatus !== "refunded") { group.payout += payout ?? 0; if (payout === null) group.missing++; }
     groups.set(key, group);
     return { ...row, payout, used };
   });

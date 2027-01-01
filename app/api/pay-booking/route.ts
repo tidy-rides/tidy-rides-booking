@@ -28,7 +28,7 @@ export async function POST(request: Request) {
     const { booking, window } = row;
     const stripeKey = paymentMethods().card ? stripePublishableKey() : undefined;
     return reply({ reference: booking.id, status: booking.status, total: booking.total, currency: booking.currency, termsUrl: booking.termsUrl, termsVersion: booking.termsVersion, privacyUrl: bookingPrivacyUrl(),
-      pickup: window.startsAt, dropoff: dropoffAt(window.startsAt), timeZone: process.env.BOOKING_TIME_ZONE || "UTC", stripeKey,
+      pickup: window.startsAt, dropoff: dropoffAt(window.startsAt), timeZone: "America/Los_Angeles", stripeKey,
       canPay: booking.status === "awaiting_payment" && window.startsAt > new Date() && Boolean(stripeKey) && Boolean(booking.termsVersion) });
   } catch (error) {
     return reply({ error: error instanceof DraftPaymentError ? error.message : "Unable to prepare payment. Try again or contact Tidy Rides." }, error instanceof DraftPaymentError ? error.status : 503);

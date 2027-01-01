@@ -6,7 +6,7 @@ import { getDb } from "@/lib/db";
 // All availability consumers use the same intervals. The business time zone is
 // applied to wall-clock rules before comparisons with absolute appointment times.
 export function effectiveIntervals(employee: SQLWrapper, start: SQLWrapper, end: SQLWrapper) {
-  const zone = process.env.BOOKING_TIME_ZONE || "UTC";
+  const zone = "America/Los_Angeles";
   return sql`
     with params as (
       select ${employee}::uuid as employee_id, ${start}::timestamptz as from_at,
@@ -99,7 +99,7 @@ export async function calendarAvailability(from: Date, to: Date, employeeId?: st
 export const instantSql = (date: Date) => sql`${date.toISOString()}::timestamptz`;
 
 export async function calendarBlackouts(from: Date, to: Date, employeeId?: string) {
-  const zone = process.env.BOOKING_TIME_ZONE || "UTC";
+  const zone = "America/Los_Angeles";
   const rows = await getDb().execute<{ id: string; email: string; startsAt: Date; endsAt: Date }>(sql`
     select e.id, employee.email, e.starts_on::timestamp at time zone ${zone} as "startsAt",
       (e.ends_on + 1)::timestamp at time zone ${zone} as "endsAt"

@@ -11,7 +11,7 @@ import { pickupAndDeliveryService } from "./fulfillment";
 import { availablePromo, promoCodeInput } from "./promo";
 import { itemTotal, maxMoney, maxTip, promoDiscount, taxFor } from "./price";
 import { bookingConfig } from "./config";
-import { isSmsPhoneNumber, normalizePhoneNumber } from "./phone";
+import { isSmsPhoneNumber, isUsPhoneNumber, normalizePhoneNumber } from "./phone";
 import { paymentMethods, checkout, directPayment, stripePublishableKey } from "@/lib/integrations/payments";
 import { dispatchBookingNotifications, queueContractorAssignment, queueCustomerConfirmation } from "@/lib/integrations/notifications";
 import { ensureBookingLink } from "./booking-links";
@@ -34,10 +34,10 @@ export const bookingInput = coverageQuery.extend({
   expectedTotal: z.number().int().min(0).max(2147483647),
   name: z.string().trim().min(1).max(160),
   email: z.email().max(254).transform((email) => email.toLowerCase()),
-  phone: z.string().trim().min(7).max(32).transform(normalizePhoneNumber),
+  phone: z.string().trim().min(7).max(32).transform(normalizePhoneNumber).refine(isUsPhoneNumber, "Enter a US phone number."),
   address: z.string().trim().min(1).max(500),
   secondaryEmail: z.email().max(254).optional(),
-  secondaryPhone: z.string().trim().min(7).max(32).transform(normalizePhoneNumber).optional(),
+  secondaryPhone: z.string().trim().min(7).max(32).transform(normalizePhoneNumber).refine(isUsPhoneNumber, "Enter a US phone number.").optional(),
   apartment: z.string().trim().min(1).max(80).optional(),
   notes: z.string().trim().max(2000),
   smsConsent: z.boolean(),

@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { catalog as catalogTable } from "@/lib/db/schema";
-import { normalizePhoneNumber } from "@/lib/booking/phone";
+import { formatUsPhoneNumber, normalizePhoneNumber } from "@/lib/booking/phone";
 import { itemTotal, maxTip, promoDiscount, taxFor, tipForPercentage } from "@/lib/booking/price";
 import { BookingTermsDialog } from "./booking-terms-dialog";
 import { BookingCalendar } from "./booking-calendar";
@@ -157,7 +157,7 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
     timeZone: config.timeZone, weekday: "short", month: "short", day: "numeric",
     hour: "numeric", minute: "2-digit", timeZoneName: "short",
   });
-  const time = new Intl.DateTimeFormat("en-US", { timeZone: config.timeZone, hour: "numeric", minute: "2-digit" });
+  const time = new Intl.DateTimeFormat("en-US", { timeZone: config.timeZone, hour: "numeric", minute: "2-digit", timeZoneName: "short" });
   const labelTime = (window: Window) => time.format(new Date(window.startsAt));
   const labelWindow = (window: Window) => date.format(new Date(window.startsAt));
 
@@ -393,7 +393,7 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
         </div>}
       </Section>
       <Section title="Pickup date and time">
-        <p>Your cleaned items will be dropped off at 9:00 AM the next day.{selectedWindow && <> Scheduled drop-off: {date.format(new Date(selectedWindow.dropoff))}.</>}</p>
+        <p className="font-bold"><strong>Note: Your cleaned items will be dropped off by 9:00 AM the next day.{selectedWindow && <> Scheduled drop-off: {date.format(new Date(selectedWindow.dropoff)).replace(/, (\d+:\d+)/, ", by $1")}.</>}</strong></p>
         <p role="status">{checking ? "Checking appointment availability…" : selectionKey === checkedKey && covered ? availability : "Check availability with your ZIP code to see dates."}</p>
         <BookingCalendar key={selectionKey} days={availableDays} timeZone={config.timeZone} enabled={covered && selectionKey === checkedKey} value={day} onChange={(value) => { setDay(value); setWindow(""); }} />
         {day && <div className="booking-date-times">
@@ -418,10 +418,10 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
           ].map((field) => <label key={field.name}>{field.label}
             <input required={field.required} name={field.name} type={field.type} autoComplete={field.autocomplete} placeholder={field.placeholder}
               maxLength={field.max} className="booking-input"
-              onBlur={field.type === "tel" ? (event) => { event.currentTarget.value = normalizePhoneNumber(event.currentTarget.value); } : undefined} />
+              onChange={field.type === "tel" ? (event) => { event.currentTarget.value = formatUsPhoneNumber(event.currentTarget.value); } : undefined} pattern={field.type === "tel" ? "\\([0-9]{3}\\) [0-9]{3}-[0-9]{4}" : undefined} />
           </label>)}
         </div>
-        {smsAvailable && <label className="booking-check"><input type="checkbox" name="sms" defaultChecked={!admin} /> {admin ? "Customer has consented to receive booking updates by SMS." : "Send booking updates by SMS. (Recommended; if unchecked, booking updates will be sent by email only.)"} US numbers automatically use +1; include a country code for other countries. Message frequency varies; message and data rates may apply. Reply STOP to opt out or HELP for help.</label>}
+        {smsAvailable && <label className="booking-check"><input type="checkbox" name="sms" defaultChecked={!admin} /> {admin ? "Customer has consented to receive booking updates by SMS." : "Send booking updates by SMS. (Recommended; if unchecked, booking updates will be sent by email only.)"} US numbers automatically use +1. Message frequency varies; message and data rates may apply. Reply STOP to opt out or HELP for help.</label>}
         <div className="booking-address">
           <label>Pickup and delivery address<input name="address" required maxLength={500} autoComplete="street-address" placeholder="Type address" className="booking-input" /></label>
           <label>Apt / Suite<input name="apartment" maxLength={80} autoComplete="address-line2" placeholder="#" className="booking-input" /></label>
@@ -447,8 +447,8 @@ function BookingFields({ catalog, extraAssignments, config, methods, smsAvailabl
         {promo && <p role="status">Code {promo.code} applied: {promo.kind === "percentage" ? promo.value / 100 + "%" : formatPrice(promo.value)} off before tip.</p>}
         {promoError && <p role="alert" className="booking-error">{promoError}</p>}
       </Section>
-      <Section title="Tip your contractor">
-        <p>Optional. Your entire tip goes to your contractor.{!admin && " Percentage tips are based on cleaning and extras, before transport and tax."}</p>
+      <Section title="Tip your cleaner">
+        <p>Optional. Your entire tip goes to your cleaner.{!admin && " Percentage tips are based on cleaning and extras, before transport and tax."}</p>
         <div className="booking-choices" role="group" aria-label="Tip amount">
           {(admin ? [0, ...service.tipPresets] : publicTipPercentages).map((amount) => <button type="button" key={amount} className="booking-choice" aria-pressed={tipChoice === amount}
             onClick={() => setTipChoice(amount)}>{amount === 0 ? "No tip" : admin ? formatPrice(amount) : amount + "%"}</button>)}
